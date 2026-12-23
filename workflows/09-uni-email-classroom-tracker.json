@@ -1,0 +1,737 @@
+{
+  "id": "wf-09-uni-tracker",
+  "name": "09 - University Email & Classroom Tracker",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000009",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "university"
+    },
+    {
+      "name": "gmail"
+    },
+    {
+      "name": "tasks"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF09: University Email & Classroom Tracker (`wf-09-uni-tracker`)\n\n- Polls unread University Gmail emails (`is:unread newer_than:2d`) every 10 minutes with `downloadAttachments: true`.\n- Deduplicates via `discord-bridge` (`uni:<gmail_id>`), fetches saved enrolled courses (`GET /assistant/context`), and extracts any PDF/XLSX/DOCX/CSV attachments via `POST /workspace/extract`.\n- Calls **WF0 (`wf-00-ai-runner`)** with strict spam filtering:\n  - `datesheet` -> routes straight to **WF13 (`wf-13-duet-worker`)** to build your personalized datesheet (or ask for your enrolled courses).\n  - `assignment | quiz | exam | project | reply_needed` -> creates Google Task (`@default`) + posts interactive `#uni-tasks` Co-Pilot card (with `Kickstart`, `Study Notes`, `Subtasks`, `Mark Done`, `Draft Reply`) carrying extracted attachments.\n  - Campus blasts / non-task announcements -> silently marked `ignored`.",
+        "height": 290,
+        "width": 600,
+        "color": 5
+      },
+      "id": "wf09-sticky-note",
+      "name": "Pipeline Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        -160
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "wf09-schedule-trigger",
+      "name": "Every 10 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        140,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wf09-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        140,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf09-cfg-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf09-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            },
+            {
+              "id": "wf09-cfg-tasklist",
+              "name": "google_tasklist_id",
+              "value": "@default",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf09-config",
+      "name": "Config (Bridge & Tasks)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        380,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 20,
+        "simple": false,
+        "filters": {
+          "q": "is:unread newer_than:2d"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "id": "wf09-gmail-get",
+      "name": "Fetch Unread University Emails",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        620,
+        280
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "wf09-split-batches",
+      "name": "Loop 1 Email at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        860,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config (Bridge & Tasks)').first().json.bridge_base_url }}/emails/{{ encodeURIComponent('uni:' + $json.id) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge & Tasks)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf09-check-dedup",
+      "name": "Check Email Dedup (Bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf09-cond-unseen",
+              "leftValue": "={{ $json.seen }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf09-if-unseen",
+      "name": "IF seen == false",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Bridge & Tasks)').first().json;\nconst loopItem = $('Loop 1 Email at a Time').item || {};\nconst msg = loopItem.json || {};\nconst emailId = String(msg.id || '');\nconst threadId = String(msg.threadId || '');\n\nconst payloadHeaders = Array.isArray(msg.payload?.headers) ? msg.payload.headers : [];\nfunction getHeader(name) {\n  const target = name.toLowerCase();\n  const found = payloadHeaders.find((h) => String(h.name || '').toLowerCase() === target);\n  return found ? String(found.value || '') : '';\n}\n\nconst subject = String(msg.subject || getHeader('subject') || '');\nlet sender = '';\nif (msg.from && typeof msg.from === 'object') {\n  if (msg.from.text) {\n    sender = String(msg.from.text);\n  } else if (Array.isArray(msg.from.value) && msg.from.value[0]) {\n    const f = msg.from.value[0];\n    sender = f.name ? `${f.name} <${f.address || ''}>` : String(f.address || '');\n  }\n} else if (typeof msg.from === 'string') {\n  sender = msg.from;\n}\nif (!sender) sender = getHeader('from');\n\nconst emailMatch = sender.match(/<([^>]+)>/) || sender.match(/([^\\s<>]+@[^\\s<>]+)/);\nconst senderEmail = emailMatch ? String(emailMatch[1] || '').trim() : '';\nconst receivedDate = String(msg.date || getHeader('date') || '');\n\nfunction decodePayloadBody(payload) {\n  if (!payload) return '';\n  if (payload.body && payload.body.data) {\n    try {\n      return Buffer.from(String(payload.body.data).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');\n    } catch (e) {\n      return '';\n    }\n  }\n  if (Array.isArray(payload.parts)) {\n    for (const part of payload.parts) {\n      const decoded = decodePayloadBody(part);\n      if (decoded) return decoded;\n    }\n  }\n  return '';\n}\n\nconst rawBody = String(msg.text || msg.html || msg.textAsHtml || decodePayloadBody(msg.payload) || msg.snippet || '');\nconst cleanBody = rawBody\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim()\n  .slice(0, 6000);\n\n// Fetch student enrolled courses from Duet memory\nlet savedCourses = '';\ntry {\n  const ctx = await this.helpers.httpRequest({\n    method: 'GET',\n    url: `${cfg.bridge_base_url}/assistant/context`,\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret },\n    json: true,\n    timeout: 4000\n  });\n  savedCourses = String(ctx?.profile?.courses || '').trim();\n} catch (_) {}\n\n// Extract any Gmail binary attachments (PDF, XLSX, DOCX, CSV, TXT)\nconst extractedAttachments = [];\nconst binObj = loopItem.binary && typeof loopItem.binary === 'object' ? loopItem.binary : {};\nconst binKeys = Object.keys(binObj).slice(0, 3);\nfor (const key of binKeys) {\n  try {\n    const meta = binObj[key] || {};\n    const fname = String(meta.fileName || `${key}.bin`);\n    const lower = fname.toLowerCase();\n    if (!/\\.(pdf|xlsx|docx|csv|txt|md)$/i.test(lower)) continue;\n    let b64 = '';\n    if (typeof meta.data === 'string' && meta.data.length > 0) {\n      b64 = meta.data;\n    } else if (this.helpers && typeof this.helpers.getBinaryDataBuffer === 'function') {\n      const buf = await this.helpers.getBinaryDataBuffer(0, key);\n      if (buf && buf.length > 0 && buf.length <= 15 * 1024 * 1024) {\n        b64 = buf.toString('base64');\n      }\n    }\n    if (!b64) continue;\n    const res = await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${cfg.bridge_base_url}/workspace/extract`,\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: { filename: fname, content_base64: b64, subdir: 'inbox', max_chars: 24000 },\n      json: true,\n      timeout: 30000\n    });\n    if (res && res.ok) {\n      extractedAttachments.push({\n        original_name: fname,\n        filename: res.filename || fname,\n        path: res.path || '',\n        ext: res.ext || '',\n        chars: res.chars || 0,\n        text: String(res.text || '')\n      });\n    }\n  } catch (_) {}\n}\n\nconst attSummaryForPrompt = extractedAttachments.length > 0\n  ? extractedAttachments.map((a) => `[Attachment: ${a.original_name} (${a.chars} chars)] Preview: ${a.text.slice(0, 1200)}`).join('\\n')\n  : '(No document attachments)';\n\nconst systemPrompt = [\n  'You are an automated University Email & Google Classroom triage assistant for a computer science student.',\n  'Return ONLY a single valid JSON object (no markdown, no explanation) matching this exact schema:',\n  '{',\n  '  \"is_academic\": true,',\n  '  \"source\": \"classroom | professor | university_admin | other\",',\n  '  \"type\": \"datesheet | assignment | quiz | exam | project | announcement | reply_needed | ignore\",',\n  '  \"course\": \"string (e.g. PDC, OS, AI, or General)\",',\n  '  \"title\": \"concise task title e.g. [PDC] Lab 5 Submission\",',\n  '  \"due_date\": \"YYYY-MM-DD or empty string\",',\n  '  \"priority\": \"high | medium | low\",',\n  '  \"summary\": \"1-2 concise sentences\",',\n  '  \"needs_reply\": false,',\n  '  \"suggested_reply\": \"short polite draft reply if needs_reply=true else empty\",',\n  '  \"classroom_url\": \"any classroom.google.com link found in email else empty\",',\n  '  \"sender\": \"string\",',\n  '  \"email_id\": \"exact gmail message id\"',\n  '}',\n  '',\n  'STRICT FILTERING & CLASSIFICATION RULES:',\n  '- HIGHEST PRIORITY: If the email is a university Midterm/Final/Sessional **Datesheet** or Exam Schedule (often with a PDF/Excel attachment or schedule table), ALWAYS set is_academic = true, type = \"datesheet\", priority = \"high\"! NEVER ignore datesheets!',\n  '- Set is_academic = false and type = \"ignore\" for ALL campus broadcasts and non-task emails, including:',\n  '  * Blood donor / blood donation / emergency blood appeals',\n  '  * Lost and found notices (ID cards, bottles, keys, wallets, chargers, etc.)',\n  '  * Scholarship, financial aid, fellowship, study-abroad, or grant opportunities',\n  '  * Society / club events, seminars, workshops, webinars, hackathons, competitions, sports, or campus flyers',\n  '  * Job / internship / career fair blasts, recruitment drives, surveys, or newsletters',\n  '  * General campus admin/marketing/holiday/cafeteria/parking notices that are NOT a personal academic task or datesheet',\n  '  * Spam, promotions, or generic account/security alerts.',\n  '- ONLY set is_academic = true and type = \"assignment | quiz | exam | project | reply_needed\" when it is a REAL coursework obligation for the student: Google Classroom assignments/labs/quizzes/projects, exam dates/seating/instructions, grade/attendance/registration action required specifically from the student, or a direct email from a professor/TA asking for a reply.',\n  '- Google Classroom notifications (no-reply@classroom.google.com) -> source = \"classroom\".',\n  '- Extract short course code in title when identifiable, e.g. \"[PDC] Lab 5 Submission\" or \"[OS] Quiz 2\".',\n  '- Extract due_date in YYYY-MM-DD if a deadline is mentioned, otherwise \"\".',\n  '- Set needs_reply = true and provide a concise polite suggested_reply ONLY if a professor, TA, or admin is directly asking the student a question or requesting a response.'\n].join('\\n');\n\nconst userPrompt = [\n  `student_enrolled_courses: ${savedCourses || '(not set yet)'}`,\n  `email_id: ${emailId}`,\n  `received_date: ${receivedDate}`,\n  `sender: ${sender}`,\n  `subject: ${subject}`,\n  `body: ${cleanBody}`,\n  `attachments: ${attSummaryForPrompt}`\n].join('\\n');\n\nreturn [{\n  json: {\n    system_prompt: systemPrompt,\n    user_prompt: userPrompt,\n    expect_json: true,\n    _orig: {\n      email_id: emailId,\n      thread_id: threadId,\n      subject,\n      sender,\n      sender_email: senderEmail,\n      body_text: cleanBody,\n      attachments: extractedAttachments\n    }\n  }\n}];"
+      },
+      "id": "wf09-build-prompt",
+      "name": "Build Extraction Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1580,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-00-ai-runner",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf09-call-wf0",
+      "name": "Call WF0 (AI Runner)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1820,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiOut = $input.first().json || {};\nconst orig = $('Build Extraction Prompt').first().json._orig || {};\n\nif (!aiOut.ok || !aiOut.result || typeof aiOut.result !== 'object') {\n  throw new Error(`WF0 AI extraction failed: ${aiOut.error || 'empty result'}`);\n}\n\nconst r = aiOut.result;\nconst VALID_SOURCES = ['classroom', 'professor', 'university_admin', 'other'];\nconst VALID_TYPES = ['datesheet', 'assignment', 'quiz', 'exam', 'project', 'announcement', 'reply_needed', 'ignore'];\nconst VALID_PRIO = ['high', 'medium', 'low'];\n\nconst sourceRaw = String(r.source || 'other').trim().toLowerCase();\nconst source = VALID_SOURCES.includes(sourceRaw) ? sourceRaw : 'other';\n\nconst typeRaw = String(r.type || 'ignore').trim().toLowerCase();\nconst type = VALID_TYPES.includes(typeRaw) ? typeRaw : 'ignore';\n\nconst prioRaw = String(r.priority || 'medium').trim().toLowerCase();\nconst priority = VALID_PRIO.includes(prioRaw) ? prioRaw : 'medium';\n\nconst dueRaw = String(r.due_date || '').trim();\nconst dueDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(dueRaw) ? dueRaw : '';\n\nconst needsReply = Boolean(r.needs_reply);\n\nreturn [{\n  json: {\n    is_academic: Boolean(r.is_academic),\n    source,\n    type,\n    course: String(r.course || 'General').trim() || 'General',\n    title: String(r.title || orig.subject || 'University Update').trim(),\n    due_date: dueDate,\n    priority,\n    summary: String(r.summary || '').trim(),\n    needs_reply: needsReply,\n    suggested_reply: needsReply ? String(r.suggested_reply || '').trim() : '',\n    classroom_url: String(r.classroom_url || '').trim(),\n    sender: String(r.sender || orig.sender || '').trim(),\n    sender_email: String(orig.sender_email || '').trim(),\n    email_id: orig.email_id || String(r.email_id || ''),\n    thread_id: orig.thread_id || '',\n    subject: orig.subject || '',\n    body_text: orig.body_text || '',\n    attachments: Array.isArray(orig.attachments) ? orig.attachments : []\n  }\n}];"
+      },
+      "id": "wf09-normalize-json",
+      "name": "Normalize Extracted JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2060,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf09-cond-datesheet",
+              "leftValue": "={{ String($json.type || '').toLowerCase() }}",
+              "rightValue": "datesheet",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf09-if-datesheet",
+      "name": "IF Datesheet Email",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2280,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json || {};\nconst atts = Array.isArray(item.attachments) ? item.attachments : [];\nconst firstAtt = atts[0] || {};\nconst combinedText = atts.length > 0\n  ? atts.map((a) => `=== ${a.original_name || a.filename} ===\\n${a.text || ''}`).join('\\n\\n')\n  : String(item.body_text || item.summary || '');\n\nreturn [{\n  json: {\n    mode: 'datesheet',\n    job_id: `ds-${Date.now().toString(36)}`,\n    channel_id: '',\n    file_path: String(firstAtt.path || ''),\n    filename: String(firstAtt.original_name || item.subject || 'University Datesheet'),\n    extracted_text: combinedText.slice(0, 26000),\n    email_subject: String(item.subject || item.title || '')\n  }\n}];"
+      },
+      "id": "wf09-prep-datesheet",
+      "name": "Prepare Datesheet Job",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2520,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-13-duet-worker",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf09-call-wf13-datesheet",
+      "name": "Call WF13 (Datesheet Builder)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2760,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf09-cond-academic",
+              "leftValue": "={{ Boolean($json.is_academic) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "wf09-cond-not-ignore",
+              "leftValue": "={{ String($json.type || '') }}",
+              "rightValue": "ignore",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf09-if-academic",
+      "name": "IF is_academic && type != ignore",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2520,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf09-cond-task-type",
+              "leftValue": "={{ ['assignment', 'quiz', 'exam', 'project', 'reply_needed'].includes(String($json.type || '').toLowerCase()) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf09-if-actionable",
+      "name": "IF Actionable Task",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2760,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "task": "={{ $('Config (Bridge & Tasks)').first().json.google_tasklist_id }}",
+        "title": "={{ $json.title }}",
+        "additionalFields": {
+          "notes": "={{ [$json.summary, $json.course ? 'Course: ' + $json.course : '', $json.sender ? 'From: ' + $json.sender : '', $json.classroom_url ? 'Classroom: ' + $json.classroom_url : ''].filter(Boolean).join('\\n') }}",
+          "dueDate": "={{ $json.due_date ? $json.due_date + 'T23:59:00.000Z' : '' }}"
+        }
+      },
+      "id": "wf09-create-google-task",
+      "name": "Create Google Task",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        3020,
+        80
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge & Tasks)').first().json.bridge_base_url }}/discord/uni-task",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge & Tasks)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  email_id: $('IF Actionable Task').item.json.email_id,\n  google_task_id: $json.id || '',\n  tasklist_id: $('Config (Bridge & Tasks)').first().json.google_tasklist_id,\n  thread_id: $('IF Actionable Task').item.json.thread_id,\n  subject: $('IF Actionable Task').item.json.subject,\n  sender_email: $('IF Actionable Task').item.json.sender_email,\n  type: $('IF Actionable Task').item.json.type,\n  course: $('IF Actionable Task').item.json.course,\n  title: $('IF Actionable Task').item.json.title,\n  due_date: $('IF Actionable Task').item.json.due_date,\n  priority: $('IF Actionable Task').item.json.priority,\n  summary: $('IF Actionable Task').item.json.summary,\n  needs_reply: $('IF Actionable Task').item.json.needs_reply,\n  suggested_reply: $('IF Actionable Task').item.json.suggested_reply,\n  classroom_url: $('IF Actionable Task').item.json.classroom_url,\n  sender: $('IF Actionable Task').item.json.sender,\n  attachments: $('IF Actionable Task').item.json.attachments || []\n}) }}",
+        "options": {}
+      },
+      "id": "wf09-post-uni-task",
+      "name": "Post Interactive Uni Task (Bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3280,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge & Tasks)').first().json.bridge_base_url }}/emails/{{ encodeURIComponent('uni:' + $('Normalize Extracted JSON').item.json.email_id) }}/mark",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge & Tasks)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"status\": \"processed\"\n}",
+        "options": {}
+      },
+      "id": "wf09-mark-processed",
+      "name": "Mark Processed (Bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3540,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge & Tasks)').first().json.bridge_base_url }}/emails/{{ encodeURIComponent('uni:' + $('Normalize Extracted JSON').item.json.email_id) }}/mark",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge & Tasks)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"status\": \"ignored\"\n}",
+        "options": {}
+      },
+      "id": "wf09-mark-ignored",
+      "name": "Mark Ignored (Bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2760,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Every 10 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge & Tasks)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge & Tasks)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Bridge & Tasks)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Unread University Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Unread University Emails": {
+      "main": [
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop 1 Email at a Time": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Check Email Dedup (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Email Dedup (Bridge)": {
+      "main": [
+        [
+          {
+            "node": "IF seen == false",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF seen == false": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Extraction Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call WF0 (AI Runner)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF0 (AI Runner)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Extracted JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Extracted JSON": {
+      "main": [
+        [
+          {
+            "node": "IF Datesheet Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Datesheet Email": {
+      "main": [
+        [
+          {
+            "node": "Prepare Datesheet Job",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF is_academic && type != ignore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Datesheet Job": {
+      "main": [
+        [
+          {
+            "node": "Call WF13 (Datesheet Builder)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF13 (Datesheet Builder)": {
+      "main": [
+        [
+          {
+            "node": "Mark Processed (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF is_academic && type != ignore": {
+      "main": [
+        [
+          {
+            "node": "IF Actionable Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Ignored (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Actionable Task": {
+      "main": [
+        [
+          {
+            "node": "Create Google Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Ignored (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Google Task": {
+      "main": [
+        [
+          {
+            "node": "Post Interactive Uni Task (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Interactive Uni Task (Bridge)": {
+      "main": [
+        [
+          {
+            "node": "Mark Processed (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Processed (Bridge)": {
+      "main": [
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Ignored (Bridge)": {
+      "main": [
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

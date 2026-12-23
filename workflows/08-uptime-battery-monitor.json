@@ -1,0 +1,265 @@
+{
+  "id": "wf-08-uptime-monitor",
+  "name": "08 - Uptime & Phone Battery Monitor",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000008",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "ops"
+    },
+    {
+      "name": "monitor"
+    },
+    {
+      "name": "discord"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF8: Uptime & Phone Battery Monitor (`wf-08-uptime-monitor`)\n\n- Runs only on request: `GET /webhook/homelab-status` (`responseMode: lastNode`, `X-Bridge-Secret` — powers Discord `/status`).\n- Collects n8n, discord-bridge, internet, RAM, disk, uptime, load, battery, and optional `watch_urls` telemetry in <2s.\n- Evaluates alert conditions (`battery_unplugged`, `battery_low`, `battery_overheat`, `ram_low`, `disk_full`, `internet_down`, `service_down`).\n- Returns structured JSON. No schedule and no automatic alerts.",
+        "height": 220,
+        "width": 580,
+        "color": 3
+      },
+      "id": "wf8-sticky-note",
+      "name": "Monitor Workflow Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        120,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "homelab-status",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "wf8-webhook",
+      "name": "Webhook (Homelab Status)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        140,
+        520
+      ],
+      "webhookId": "homelab-status"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf8-cfg-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf8-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            },
+            {
+              "id": "wf8-cfg-bat-low",
+              "name": "battery_low_pct",
+              "value": 25,
+              "type": "number"
+            },
+            {
+              "id": "wf8-cfg-bat-temp",
+              "name": "battery_high_temp_c",
+              "value": 42,
+              "type": "number"
+            },
+            {
+              "id": "wf8-cfg-ram-low",
+              "name": "ram_low_mb",
+              "value": 500,
+              "type": "number"
+            },
+            {
+              "id": "wf8-cfg-disk-high",
+              "name": "disk_high_pct",
+              "value": 90,
+              "type": "number"
+            },
+            {
+              "id": "wf8-cfg-watch",
+              "name": "watch_urls",
+              "value": "",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf8-config",
+      "name": "Config (Thresholds & Bridge)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        400,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf8-cond-auth",
+              "leftValue": "={{ $('Webhook (Homelab Status)').isExecuted ? (String($('Webhook (Homelab Status)').first().json.headers['x-bridge-secret'] || '') === $('Config (Thresholds & Bridge)').first().json.bridge_secret) : true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf8-if-auth",
+      "name": "IF Authorized",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        620,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: 'Unauthorized' } }];"
+      },
+      "id": "wf8-unauthorized",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=bash -c 'set -u; export PATH=\"/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"; WATCH_URLS=\"{{ String($(\"Config (Thresholds & Bridge)\").first().json.watch_urls || \"\").replace(/\"/g, \"\") }}\"; N8N_OK=false; if curl -sf --max-time 2 http://127.0.0.1:5678/healthz >/dev/null 2>&1; then N8N_OK=true; fi; BRIDGE_JSON=$(curl -sf --max-time 2 http://127.0.0.1:3456/healthz 2>/dev/null || echo \"\"); BRIDGE_OK=false; DISCORD_CONNECTED=false; if [ -n \"$BRIDGE_JSON\" ]; then BRIDGE_OK=true; if echo \"$BRIDGE_JSON\" | grep -q \"\\\"discord_connected\\\":true\\|\\\"discord\\\":true\\|\\\"connected\\\":true\"; then DISCORD_CONNECTED=true; fi; fi; INTERNET_OK=false; if curl -sfI --max-time 3 https://1.1.1.1 >/dev/null 2>&1 || curl -sfI --max-time 3 https://www.google.com >/dev/null 2>&1; then INTERNET_OK=true; fi; RAM_TOTAL_MB=$(awk \"/MemTotal/ {printf \\\"%d\\\", \\$2/1024}\" /proc/meminfo 2>/dev/null || echo 0); RAM_AVAIL_MB=$(awk \"/MemAvailable/ {printf \\\"%d\\\", \\$2/1024}\" /proc/meminfo 2>/dev/null || echo 0); DISK_LINE=$(df -Pm / 2>/dev/null | tail -n 1 || echo \"\"); DISK_USE_PCT=$(echo \"$DISK_LINE\" | awk \"{gsub(/%/, \\\"\\\", \\$5); print \\$5+0}\"); DISK_AVAIL_GB=$(echo \"$DISK_LINE\" | awk \"{printf \\\"%.1f\\\", \\$4/1024}\"); LOAD_AVG=$(awk \"{print \\$1\\\" \\\"\\$2\\\" \\\"\\$3}\" /proc/loadavg 2>/dev/null || echo \"unknown\"); UPTIME_STR=$(uptime -p 2>/dev/null | sed \"s/^up //\" || awk \"{d=int(\\$1/86400); h=int((\\$1%86400)/3600); m=int((\\$1%3600)/60); printf \\\"%dd %dh %dm\\\", d, h, m}\" /proc/uptime 2>/dev/null || echo \"unknown\"); BAT_JSON=\"{\\\"available\\\":false}\"; if [ -f /root/n8n-server/.battery.json ]; then TMP_BAT=$(tr -d \"\\r\\n\" < /root/n8n-server/.battery.json 2>/dev/null || echo \"\"); if echo \"$TMP_BAT\" | grep -q \"percentage\"; then BAT_JSON=\"$TMP_BAT\"; fi; fi; if [ \"$BAT_JSON\" = \"{\\\"available\\\":false}\" ] && [ -x /data/data/com.termux/files/usr/bin/termux-battery-status ]; then TMP_BAT=$(PREFIX=/data/data/com.termux/files/usr LD_LIBRARY_PATH=/data/data/com.termux/files/usr/lib timeout 4 /data/data/com.termux/files/usr/bin/termux-battery-status 2>/dev/null | tr -d \"\\r\\n\" || echo \"\"); if echo \"$TMP_BAT\" | grep -q \"percentage\"; then BAT_JSON=\"$TMP_BAT\"; fi; fi; WATCH_JSON=\"[]\"; if [ -n \"$WATCH_URLS\" ]; then WATCH_JSON=\"[\"; FIRST=1; IFS=\",\"; for U in $WATCH_URLS; do U_TRIM=$(echo \"$U\" | xargs); [ -z \"$U_TRIM\" ] && continue; W_OK=false; if curl -sfI --max-time 3 \"$U_TRIM\" >/dev/null 2>&1; then W_OK=true; fi; [ $FIRST -eq 0 ] && WATCH_JSON=\"${WATCH_JSON},\"; FIRST=0; WATCH_JSON=\"${WATCH_JSON}{\\\"url\\\":\\\"${U_TRIM}\\\",\\\"ok\\\":${W_OK}}\"; done; unset IFS; WATCH_JSON=\"${WATCH_JSON}]\"; fi; printf \"{\\\"n8n_ok\\\":%s,\\\"bridge_ok\\\":%s,\\\"discord_connected\\\":%s,\\\"internet_ok\\\":%s,\\\"ram_total_mb\\\":%s,\\\"ram_avail_mb\\\":%s,\\\"disk_use_pct\\\":%s,\\\"disk_avail_gb\\\":%s,\\\"uptime_str\\\":\\\"%s\\\",\\\"load_avg\\\":\\\"%s\\\",\\\"battery\\\":%s,\\\"watch_results\\\":%s}\\n\" \"$N8N_OK\" \"$BRIDGE_OK\" \"$DISCORD_CONNECTED\" \"$INTERNET_OK\" \"$RAM_TOTAL_MB\" \"$RAM_AVAIL_MB\" \"$DISK_USE_PCT\" \"$DISK_AVAIL_GB\" \"$UPTIME_STR\" \"$LOAD_AVG\" \"$BAT_JSON\" \"$WATCH_JSON\"'"
+      },
+      "id": "wf8-exec-telemetry",
+      "name": "Collect System Telemetry",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        840,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = String($input.first().json.stdout || '').trim();\nconst lines = raw.split(/\\r?\\n/).map((l) => l.trim()).filter(Boolean);\nif (lines.length === 0) {\n  throw new Error('Telemetry command produced no stdout');\n}\nlet metrics;\ntry {\n  metrics = JSON.parse(lines[lines.length - 1]);\n} catch (err) {\n  throw new Error(`Failed to parse telemetry JSON: ${err.message}`);\n}\n\nconst cfg = $('Config (Thresholds & Bridge)').first().json;\nconst batLowPct = Number(cfg.battery_low_pct ?? 25);\nconst batHighTemp = Number(cfg.battery_high_temp_c ?? 42);\nconst ramLowMb = Number(cfg.ram_low_mb ?? 500);\nconst diskHighPct = Number(cfg.disk_high_pct ?? 90);\n\n// Normalize battery object\nconst rawBat = metrics.battery || {};\nconst batAvailable = rawBat.available !== false && rawBat.percentage !== undefined;\nconst battery = batAvailable\n  ? {\n      available: true,\n      percentage: Number(rawBat.percentage),\n      status: String(rawBat.status || 'UNKNOWN'),\n      plugged: String(rawBat.plugged || 'UNKNOWN'),\n      temperature: Number(rawBat.temperature ?? 0)\n    }\n  : { available: false };\nmetrics.battery = battery;\n\nconst issues = [];\n\nif (battery.available) {\n  if (battery.plugged === 'UNPLUGGED' || battery.status.toUpperCase() === 'DISCHARGING') {\n    issues.push({\n      code: 'battery_unplugged',\n      severity: 'warning',\n      message: `Phone charger unplugged (${battery.percentage}%, ${battery.status})`\n    });\n  }\n  if (battery.percentage < batLowPct) {\n    issues.push({\n      code: 'battery_low',\n      severity: 'critical',\n      message: `Phone battery low: ${battery.percentage}% (< ${batLowPct}%)`\n    });\n  }\n  if (battery.temperature > batHighTemp) {\n    issues.push({\n      code: 'battery_overheat',\n      severity: 'critical',\n      message: `Phone battery overheating: ${battery.temperature}°C (> ${batHighTemp}°C)`\n    });\n  }\n}\n\nif (Number(metrics.ram_avail_mb || 0) > 0 && Number(metrics.ram_avail_mb) < ramLowMb) {\n  issues.push({\n    code: 'ram_low',\n    severity: 'warning',\n    message: `Available RAM low: ${metrics.ram_avail_mb} MB (< ${ramLowMb} MB)`\n  });\n}\n\nif (Number(metrics.disk_use_pct || 0) >= diskHighPct) {\n  issues.push({\n    code: 'disk_full',\n    severity: 'critical',\n    message: `Disk usage high: ${metrics.disk_use_pct}% (>= ${diskHighPct}%)`\n  });\n}\n\nif (!metrics.internet_ok) {\n  issues.push({\n    code: 'internet_down',\n    severity: 'critical',\n    message: 'Outbound internet connectivity check failed'\n  });\n}\n\nconst failedWatch = (Array.isArray(metrics.watch_results) ? metrics.watch_results : []).filter((w) => !w.ok);\nif (!metrics.n8n_ok || !metrics.bridge_ok || !metrics.discord_connected || failedWatch.length > 0) {\n  const downParts = [];\n  if (!metrics.n8n_ok) downParts.push('n8n');\n  if (!metrics.bridge_ok) downParts.push('discord-bridge');\n  if (metrics.bridge_ok && !metrics.discord_connected) downParts.push('discord-ws');\n  for (const w of failedWatch) downParts.push(w.url);\n  issues.push({\n    code: 'service_down',\n    severity: 'critical',\n    message: `Service check failed: ${downParts.join(', ')}`\n  });\n}\n\nreturn [{\n  json: {\n    ok: issues.length === 0,\n    issues,\n    metrics,\n    is_webhook: $('Webhook (Homelab Status)').isExecuted,\n    checked_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf8-eval-health",
+      "name": "Evaluate Health & Issues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nreturn [{\n  json: {\n    ok: d.ok,\n    issues: d.issues,\n    metrics: d.metrics,\n    checked_at: d.checked_at\n  }\n}];"
+      },
+      "id": "wf8-return-webhook",
+      "name": "Return Status JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        180
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook (Homelab Status)": {
+      "main": [
+        [
+          {
+            "node": "Config (Thresholds & Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Thresholds & Bridge)": {
+      "main": [
+        [
+          {
+            "node": "IF Authorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Authorized": {
+      "main": [
+        [
+          {
+            "node": "Collect System Telemetry",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect System Telemetry": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Health & Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Health & Issues": {
+      "main": [
+        [
+          {
+            "node": "Return Status JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

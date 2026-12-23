@@ -1,0 +1,416 @@
+{
+  "id": "wf-10-uni-actions",
+  "name": "10 - University Task Interactive Actions",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000010",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "university"
+    },
+    {
+      "name": "discord"
+    },
+    {
+      "name": "hitl"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF10: University Task Interactive Actions (`wf-10-uni-actions`)\n\n- Webhook `POST /webhook/uni-action` (`responseMode: onReceived`).\n- Validates `X-Bridge-Secret`.\n- Routes `$json.body.action`:\n  - `complete_task` -> Marks task completed in **Google Tasks** (`@default` or `tasklist_id`) -> notifies `discord-bridge` (`/discord/uni-action-done`).\n  - `draft_reply` -> Creates a draft in **University Gmail** (`resource: draft`, `operation: create`) -> notifies `discord-bridge` (`/discord/uni-action-done`).",
+        "height": 240,
+        "width": 560,
+        "color": 4
+      },
+      "id": "wf10-sticky-note",
+      "name": "Uni Actions Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        -150
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "uni-action",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "wf10-webhook",
+      "name": "Webhook (Uni Action)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        160,
+        240
+      ],
+      "webhookId": "uni-action"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf10-cfg-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf10-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf10-config",
+      "name": "Config (Bridge URL & Secret)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        380,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf10-cond-secret",
+              "leftValue": "={{ String($('Webhook (Uni Action)').first().json.headers['x-bridge-secret'] || '') }}",
+              "rightValue": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf10-if-auth",
+      "name": "IF X-Bridge-Secret Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        600,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: 'Unauthorized: invalid X-Bridge-Secret' } }];"
+      },
+      "id": "wf10-unauthorized",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf10-cond-complete",
+              "leftValue": "={{ String($('Webhook (Uni Action)').first().json.body.action || '') }}",
+              "rightValue": "complete_task",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf10-if-complete",
+      "name": "IF action == complete_task",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "update",
+        "task": "={{ $('Webhook (Uni Action)').first().json.body.tasklist_id || '@default' }}",
+        "taskId": "={{ $('Webhook (Uni Action)').first().json.body.google_task_id }}",
+        "updateFields": {
+          "status": "completed"
+        }
+      },
+      "id": "wf10-complete-google-task",
+      "name": "Complete Google Task",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        40
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/discord/uni-action-done",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  discord_message_id: $('Webhook (Uni Action)').first().json.body.discord_message_id,\n  action: 'complete_task',\n  ok: true,\n  detail: 'Marked completed in Google Tasks!'\n}) }}",
+        "options": {}
+      },
+      "id": "wf10-notify-complete",
+      "name": "Notify Bridge (Task Completed)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf10-cond-draft",
+              "leftValue": "={{ String($('Webhook (Uni Action)').first().json.body.action || '') }}",
+              "rightValue": "draft_reply",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf10-if-draft",
+      "name": "IF action == draft_reply",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ 'Re: ' + ($('Webhook (Uni Action)').first().json.body.subject || $('Webhook (Uni Action)').first().json.body.title || 'University Inquiry') }}",
+        "message": "={{ $('Webhook (Uni Action)').first().json.body.reply_text || '' }}",
+        "options": {
+          "sendTo": "={{ $('Webhook (Uni Action)').first().json.body.sender_email || '' }}",
+          "threadId": "={{ $('Webhook (Uni Action)').first().json.body.thread_id || '' }}"
+        }
+      },
+      "id": "wf10-create-gmail-draft",
+      "name": "Create Gmail Draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1360,
+        200
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/discord/uni-action-done",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  discord_message_id: $('Webhook (Uni Action)').first().json.body.discord_message_id,\n  action: 'draft_reply',\n  ok: true,\n  detail: 'Draft saved in your University Gmail Drafts folder (review before sending).'\n}) }}",
+        "options": {}
+      },
+      "id": "wf10-notify-draft",
+      "name": "Notify Bridge (Draft Created)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1620,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const action = $('Webhook (Uni Action)').first().json.body?.action;\nreturn [{ json: { ok: false, error: `Unsupported action: ${action}` } }];"
+      },
+      "id": "wf10-unsupported-action",
+      "name": "Unsupported Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        380
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook (Uni Action)": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge URL & Secret)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Bridge URL & Secret)": {
+      "main": [
+        [
+          {
+            "node": "IF X-Bridge-Secret Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF X-Bridge-Secret Valid": {
+      "main": [
+        [
+          {
+            "node": "IF action == complete_task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF action == complete_task": {
+      "main": [
+        [
+          {
+            "node": "Complete Google Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF action == draft_reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complete Google Task": {
+      "main": [
+        [
+          {
+            "node": "Notify Bridge (Task Completed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF action == draft_reply": {
+      "main": [
+        [
+          {
+            "node": "Create Gmail Draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Unsupported Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Gmail Draft": {
+      "main": [
+        [
+          {
+            "node": "Notify Bridge (Draft Created)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

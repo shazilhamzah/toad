@@ -1,0 +1,382 @@
+{
+  "id": "wf-13-duet-worker",
+  "name": "13 - Duet Workspace Worker (Datesheet, Uni Co-Pilot & Deep Research)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000013",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "duet"
+    },
+    {
+      "name": "workspace"
+    },
+    {
+      "name": "university"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF13: Duet Workspace Worker (`wf-13-duet-worker`)\n\nHandles heavy Co-Pilot artifact jobs triggered via `POST /webhook/duet-worker` or Execute Sub-workflow:\n- `datesheet`: Filters whole-uni datesheet by `profile.courses`, generates personal `.md` + `.ics` files, posts Datesheet Card with buttons (or asks user to Set My Courses if missing).\n- `uni_kickstart`: Generates starter outline, deliverables checklist, and approach `.md` for a Classroom/uni assignment.\n- `uni_notes`: Generates structured exam-ready study notes & 5 practice Qs `.md`.\n- `uni_subtasks`: Splits an assignment into dated subtasks and posts a code-locked `create_batch_tasks` approval card.\n- `study_plan`: Builds a day-by-day revision schedule `.md` from a personal datesheet.\n- `deep_research`: Runs deep research and saves a full `.md` report to `/root/n8n-server/workspace/research/`.",
+        "height": 300,
+        "width": 620,
+        "color": 5
+      },
+      "id": "wf13-sticky-note",
+      "name": "Workspace Worker Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        100,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "duet-worker",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "wf13-webhook",
+      "name": "Webhook (Duet Worker)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        120,
+        160
+      ],
+      "webhookId": "duet-worker"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "wf13-exec-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        120,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf13-cfg-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf13-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf13-config",
+      "name": "Config (Worker)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        380,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf13-cond-auth",
+              "leftValue": "={{ !$('Webhook (Duet Worker)').isExecuted || String($('Webhook (Duet Worker)').first().json.headers['x-bridge-secret'] || '') === $('Config (Worker)').first().json.bridge_secret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf13-if-auth",
+      "name": "IF Auth Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        600,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: 'Unauthorized' } }];"
+      },
+      "id": "wf13-unauth",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config (Worker)').first().json.bridge_base_url }}/assistant/context",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Worker)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "wf13-get-ctx",
+      "name": "GET Duet Context",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        840,
+        200
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $('Webhook (Duet Worker)').isExecuted\n  ? ($('Webhook (Duet Worker)').first().json.body || $('Webhook (Duet Worker)').first().json || {})\n  : ($('Execute Workflow Trigger').first().json || {});\nconst fetchedCtx = $('GET Duet Context').first().json || {};\nconst ctx = (fetchedCtx && fetchedCtx.ok === true) ? fetchedCtx : (raw.context || {});\nconst profile = (ctx.profile && typeof ctx.profile === 'object') ? ctx.profile : {};\nconst courses = String(profile.courses || '').trim();\n\nconst mode = String(raw.mode || 'deep_research').trim().toLowerCase();\nconst jobId = String(raw.job_id || `job-${Date.now().toString(36)}`);\nconst channelId = String(raw.channel_id || '');\nconst replyToMsgId = String(raw.reply_to_message_id || raw.discord_message_id || '');\n\n// If datesheet mode and no courses saved yet -> skip AI and immediately ask user to set courses!\nif (mode === 'datesheet' && !courses) {\n  return [{\n    json: {\n      skip_ai: true,\n      mode: 'datesheet',\n      needs_courses: true,\n      job_id: jobId,\n      channel_id: channelId,\n      file_path: String(raw.file_path || ''),\n      filename: String(raw.filename || 'datesheet'),\n      extracted_text: String(raw.extracted_text || ''),\n      email_subject: String(raw.email_subject || '')\n    }\n  }];\n}\n\nconst pkt = new Date(Date.now() + 5 * 60 * 60 * 1000);\nconst pad2 = (n) => String(n).padStart(2, '0');\nconst todayPkt = `${pkt.getUTCFullYear()}-${pad2(pkt.getUTCMonth() + 1)}-${pad2(pkt.getUTCDate())}`;\n\nconst attachments = Array.isArray(raw.attachments) ? raw.attachments : [];\nconst attTextBlock = attachments.length > 0\n  ? attachments.map((a, idx) => `--- ATTACHMENT ${idx + 1}: ${a.original_name || a.filename || 'file'} ---\\n${String(a.text || '').slice(0, 18000)}`).join('\\n\\n')\n  : '(No file attachments extracted)';\n\nconst task = (raw.task && typeof raw.task === 'object') ? raw.task : {};\nconst profileSummary = Object.entries(profile)\n  .filter(([, v]) => String(v || '').trim())\n  .map(([k, v]) => `- ${k}: ${String(v).trim()}`)\n  .join('\\n') || '(No profile saved)';\n\nlet systemPrompt = '';\nlet userPrompt = '';\nlet model = 'gemini-4-neon-medium';\nlet effort = 'medium';\nlet timeoutSec = 180;\n\nif (mode === 'datesheet') {\n  model = 'gemini-4-neon-medium';\n  effort = 'medium';\n  timeoutSec = 180;\n  systemPrompt = [\n    'You are an exact University Datesheet Filter & Builder.',\n    'Given a whole-university exam datesheet and the student\\'s enrolled courses & sections, extract ONLY the exams matching the student\\'s courses (match flexibly by course code, abbreviation, or full course name, e.g. PDC = Parallel & Distributed Computing, OS = Operating Systems, DB = Database Systems, AI = Artificial Intelligence).',\n    'Never invent exam dates not present in the source text. If an enrolled course was NOT found in the datesheet, list it in missing_courses.',\n    'Return STRICT JSON ONLY (no markdown fences):',\n    '{',\n    '  \"title\": \"Personal Datesheet — <Term/Exam Name>\",',\n    '  \"summary\": \"Short 2-3 sentence summary including gap analysis (e.g. tight back-to-back exams or longest prep gap)\",',\n    '  \"exams\": [',\n    '    { \"date\": \"YYYY-MM-DD\", \"day\": \"Mon\", \"time\": \"09:00 AM - 12:00 PM\", \"course\": \"CS3001 - PDC\", \"section\": \"Sec A\", \"room\": \"Room/Lab or TBD\" }',\n    '  ],',\n    '  \"missing_courses\": [\"any enrolled course not matched\"],',\n    '  \"markdown_report\": \"Complete clean Markdown document with a chronological table + gap analysis + exam tips\"',\n    '}'\n  ].join('\\n');\n  userPrompt = [\n    `Today (PKT): ${todayPkt}`,\n    `Student Enrolled Courses & Sections: ${courses}`,\n    `Source Filename: ${raw.filename || 'datesheet'}`,\n    `Email/Context Subject: ${raw.email_subject || ''}`,\n    '',\n    '=== FULL UNIVERSITY DATESHEET TEXT ===',\n    String(raw.extracted_text || '').slice(0, 26000)\n  ].join('\\n');\n} else if (mode === 'uni_kickstart') {\n  model = 'gemini-4-neon-high';\n  effort = 'high';\n  timeoutSec = 240;\n  systemPrompt = [\n    'You are an expert Computer Science & University Assignment Co-Pilot.',\n    'Given an assignment/lab/project description (and any attached PDF/file text), create a practical, high-leverage kickstart package so the student can get started immediately and finish with top marks.',\n    'Return STRICT JSON ONLY (no markdown fences):',\n    '{',\n    '  \"summary\": \"Crisp Discord reply summary (max 1500 chars): overview, top 3 immediate steps, and what is inside the attached kickstart .md file\",',\n    '  \"markdown_report\": \"Full Markdown guide: 1) Deliverables & Constraints Checklist, 2) Concrete Step-by-Step Execution Plan with time estimates, 3) Starter Architecture / Pseudocode / Boilerplate Outline, 4) Common Edge Cases & Grading Rubric Traps\"',\n    '}'\n  ].join('\\n');\n  userPrompt = [\n    `Today (PKT): ${todayPkt}`,\n    '=== STUDENT PROFILE ===',\n    profileSummary,\n    '',\n    '=== TASK DETAILS ===',\n    `Title: ${task.title || ''}`,\n    `Course: ${task.course || ''}`,\n    `Type: ${task.type || ''}`,\n    `Due Date: ${task.due_date || 'Not specified'}`,\n    `Summary: ${task.summary || ''}`,\n    `User Notes: ${task.user_notes || ''}`,\n    `Classroom URL: ${task.classroom_url || ''}`,\n    '',\n    '=== ATTACHED FILES CONTENT ===',\n    attTextBlock\n  ].join('\\n');\n} else if (mode === 'uni_notes') {\n  model = 'gemini-4-neon-medium';\n  effort = 'medium';\n  timeoutSec = 180;\n  systemPrompt = [\n    'You are an expert University Study Notes Generator.',\n    'Produce crisp, exam-ready revision notes and practice questions from the task/material context.',\n    'Return STRICT JSON ONLY (no markdown fences):',\n    '{',\n    '  \"summary\": \"Crisp Discord summary (max 1500 chars) highlighting key topics covered and 2 quick self-test questions\",',\n    '  \"markdown_report\": \"Full Markdown study guide: 1) Core Concepts & Intuition, 2) Key Formulas/Algorithms/Definitions with Examples, 3) Common Exam Traps, 4) 5 Practice Questions with Brief Answer Keys\"',\n    '}'\n  ].join('\\n');\n  userPrompt = [\n    `Today (PKT): ${todayPkt}`,\n    '=== STUDENT PROFILE ===',\n    profileSummary,\n    '',\n    '=== TASK / TOPIC DETAILS ===',\n    `Title: ${task.title || ''}`,\n    `Course: ${task.course || ''}`,\n    `Due Date: ${task.due_date || 'Not specified'}`,\n    `Summary: ${task.summary || ''}`,\n    `User Notes: ${task.user_notes || ''}`,\n    '',\n    '=== ATTACHED FILES CONTENT ===',\n    attTextBlock\n  ].join('\\n');\n} else if (mode === 'uni_subtasks') {\n  model = 'gemini-4-neon-medium';\n  effort = 'medium';\n  timeoutSec = 150;\n  systemPrompt = [\n    'You are an Academic Project Planner. Break the given assignment/project/exam prep into 3 to 6 concrete, sequential subtasks with realistic YYYY-MM-DD due dates leading up to the final deadline.',\n    'Return STRICT JSON ONLY (no markdown fences):',\n    '{',\n    '  \"summary\": \"Short Discord overview of the breakdown (max 1000 chars)\",',\n    '  \"tasks\": [',\n    '    { \"title\": \"[COURSE] Step 1: ...\", \"due_date\": \"YYYY-MM-DD\", \"notes\": \"Concrete deliverable & est. duration\" }',\n    '  ]',\n    '}'\n  ].join('\\n');\n  userPrompt = [\n    `Today (PKT): ${todayPkt}`,\n    `Title: ${task.title || ''}`,\n    `Course: ${task.course || ''}`,\n    `Final Due Date: ${task.due_date || 'Not specified'}`,\n    `Summary: ${task.summary || ''}`,\n    `User Notes: ${task.user_notes || ''}`,\n    '',\n    '=== ATTACHED FILES CONTENT ===',\n    attTextBlock\n  ].join('\\n');\n} else if (mode === 'study_plan') {\n  model = 'gemini-4-neon-medium';\n  effort = 'medium';\n  timeoutSec = 180;\n  systemPrompt = [\n    'You are a University Exam Study Planner. Build a realistic day-by-day revision schedule from today up to the last exam in the student\\'s personal datesheet, prioritizing harder/earlier exams and avoiding burnout.',\n    'Return STRICT JSON ONLY (no markdown fences):',\n    '{',\n    '  \"summary\": \"Crisp Discord overview of the study plan (max 1500 chars)\",',\n    '  \"markdown_report\": \"Complete day-by-day Markdown study schedule with daily focus blocks, revision targets, and light buffer days\"',\n    '}'\n  ].join('\\n');\n  userPrompt = [\n    `Today (PKT): ${todayPkt}`,\n    '=== STUDENT PROFILE ===',\n    profileSummary,\n    '',\n    '=== PERSONAL DATESHEET ===',\n    String(raw.datesheet_markdown || JSON.stringify(raw.exams || [], null, 2)).slice(0, 16000)\n  ].join('\\n');\n} else {\n  // deep_research (non-uni or uni)\n  model = 'gemini-4-neon-high';\n  effort = 'high';\n  timeoutSec = 240;\n  systemPrompt = [\n    'You are a Senior Research Analyst. Perform thorough, structured research on the requested topic tailored to the user\\'s profile and goals.',\n    'Return STRICT JSON ONLY (no markdown fences):',\n    '{',\n    '  \"title\": \"Concise Report Title\",',\n    '  \"summary\": \"Crisp Discord reply (max 1700 chars): 5-bullet executive summary, what experts agree on, key uncertainties, and THE ONE THING you would do next if you were the user\",',\n    '  \"markdown_report\": \"Complete structured Markdown report with Executive Summary, Detailed Analysis/Comparison Table, Trade-offs, Risks, and Actionable Next Steps\"',\n    '}'\n  ].join('\\n');\n  userPrompt = [\n    `Today (PKT): ${todayPkt}`,\n    '=== USER PROFILE ===',\n    profileSummary,\n    '',\n    `Research Topic: ${raw.topic || raw.user_message || ''}`,\n    '',\n    '=== OPTIONAL ATTACHMENTS ===',\n    attTextBlock\n  ].join('\\n');\n}\n\nreturn [{\n  json: {\n    skip_ai: false,\n    system_prompt: systemPrompt,\n    user_prompt: userPrompt,\n    expect_json: true,\n    model,\n    effort,\n    timeout_sec: timeoutSec,\n    _meta: {\n      mode,\n      job_id: jobId,\n      channel_id: channelId,\n      reply_to_message_id: replyToMsgId,\n      file_path: String(raw.file_path || ''),\n      filename: String(raw.filename || ''),\n      extracted_text: String(raw.extracted_text || ''),\n      email_subject: String(raw.email_subject || ''),\n      task_title: String(task.title || raw.topic || 'Report'),\n      today_pkt: todayPkt\n    }\n  }\n}];"
+      },
+      "id": "wf13-prepare",
+      "name": "Prepare Worker Job",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1060,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf13-cond-skip",
+              "leftValue": "={{ Boolean($json.skip_ai) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf13-if-needs-courses",
+      "name": "IF Needs Courses First",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1280,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Worker)').first().json.bridge_base_url }}/discord/datesheet-card",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Worker)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  job_id: $json.job_id,\n  channel_id: $json.channel_id,\n  channel_role: $json.channel_id ? 'assistant' : 'uni',\n  needs_courses: true,\n  filename: $json.filename,\n  file_path: $json.file_path,\n  title: '📅 University Datesheet Arrived — Which Courses Are You Taking?',\n  description: `I received **${$json.filename || 'a datesheet'}**${$json.email_subject ? ` (*${$json.email_subject}*)` : ''}, but your enrolled courses aren't saved yet.\\n\\nTap **✏️ Set My Courses & Build** below and I'll extract your personal datesheet right away!`,\n  job_payload: {\n    filename: $json.filename,\n    extracted_text: $json.extracted_text,\n    email_subject: $json.email_subject\n  }\n}) }}",
+        "options": {}
+      },
+      "id": "wf13-ask-courses",
+      "name": "Ask User to Set Courses",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-00-ai-runner",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf13-call-wf0",
+      "name": "Call WF0 (AI Runner)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1520,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Worker)').first().json;\nconst meta = $('Prepare Worker Job').first().json._meta || {};\nconst aiOut = $input.first().json || {};\nconst mode = meta.mode || 'deep_research';\n\nconst slugify = (s) => String(s || 'report').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'report';\n\nasync function writeFile(subdir, filename, content) {\n  return await this.helpers.httpRequest({\n    method: 'POST',\n    url: `${cfg.bridge_base_url}/workspace/write`,\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n    body: { subdir, filename, content },\n    json: true\n  });\n}\n\nfunction buildIcs(exams) {\n  const lines = [\n    'BEGIN:VCALENDAR',\n    'VERSION:2.0',\n    'PRODID:-//Homelab Duet//Personal Datesheet//EN'\n  ];\n  for (let i = 0; i < exams.length; i += 1) {\n    const ex = exams[i] || {};\n    const d = String(ex.date || '').replace(/-/g, '');\n    if (!/^\\d{8}$/.test(d)) continue;\n    lines.push(\n      'BEGIN:VEVENT',\n      `UID:duet-exam-${d}-${i}@homelab.local`,\n      `DTSTART;VALUE=DATE:${d}`,\n      `SUMMARY:Exam: ${String(ex.course || 'Course').replace(/[\\r\\n]+/g, ' ')}`,\n      `DESCRIPTION:${[ex.time ? 'Time: ' + ex.time : '', ex.section ? 'Section: ' + ex.section : '', ex.room ? 'Room: ' + ex.room : ''].filter(Boolean).join(' | ')}`,\n      'END:VEVENT'\n    );\n  }\n  lines.push('END:VCALENDAR');\n  return lines.join('\\r\\n');\n}\n\nif (!aiOut.ok || !aiOut.result || typeof aiOut.result !== 'object') {\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: `${cfg.bridge_base_url}/discord/assistant-reply`,\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n    body: {\n      channel_id: meta.channel_id,\n      channel_role: mode.startsWith('uni_') ? 'uni' : 'assistant',\n      reply_to_message_id: meta.reply_to_message_id,\n      reply: `⚠️ Worker failed (${mode}): ${aiOut.error || 'empty AI response'}`\n    },\n    json: true\n  });\n  return [{ json: { ok: false, mode, error: aiOut.error || 'AI error' } }];\n}\n\nconst r = aiOut.result;\n\nif (mode === 'datesheet') {\n  const exams = Array.isArray(r.exams) ? r.exams : [];\n  const missing = Array.isArray(r.missing_courses) ? r.missing_courses.filter(Boolean) : [];\n  const md = String(r.markdown_report || r.summary || 'No matching exams found.');\n  const mdFile = await writeFile.call(this, 'uni', `personal-datesheet-${meta.today_pkt}.md`, md);\n  const files = [{ path: mdFile.path, name: mdFile.name }];\n  if (exams.length > 0) {\n    const icsFile = await writeFile.call(this, 'uni', `personal-datesheet-${meta.today_pkt}.ics`, buildIcs(exams));\n    files.push({ path: icsFile.path, name: icsFile.name });\n  }\n  const examLines = exams.length > 0\n    ? exams.map((e) => `• **${e.date || '?'} (${e.day || ''})** • \\`${e.time || 'TBD'}\\` — **${e.course}**${e.room ? ` *(${e.room})*` : ''}`).join('\\n').slice(0, 1020)\n    : 'No exams matched your saved courses — click **Update Courses & Rebuild** to adjust course names/codes.';\n  const fields = [\n    { name: `Matched Exams (${exams.length})`, value: examLines, inline: false }\n  ];\n  if (missing.length > 0) {\n    fields.push({ name: 'Courses Not Found in Datesheet', value: missing.join(', ').slice(0, 1000), inline: false });\n  }\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: `${cfg.bridge_base_url}/discord/datesheet-card`,\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n    body: {\n      job_id: meta.job_id,\n      channel_id: meta.channel_id,\n      channel_role: meta.channel_id ? 'assistant' : 'uni',\n      needs_courses: false,\n      title: r.title || '📅 Your Personal Datesheet',\n      description: String(r.summary || 'Filtered to your enrolled courses. Full Markdown & `.ics` calendar file attached below.').slice(0, 2000),\n      fields,\n      files,\n      file_path: meta.file_path,\n      job_payload: {\n        filename: meta.filename,\n        extracted_text: meta.extracted_text,\n        email_subject: meta.email_subject,\n        exams,\n        personal_markdown: md\n      }\n    },\n    json: true\n  });\n  return [{ json: { ok: true, mode, exams_count: exams.length, files } }];\n}\n\nif (mode === 'uni_subtasks') {\n  const tasks = Array.isArray(r.tasks) ? r.tasks : [];\n  if (tasks.length > 0) {\n    await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${cfg.bridge_base_url}/discord/assistant-approve`,\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: {\n        channel_id: meta.channel_id,\n        action_type: 'create_batch_tasks',\n        title: `Add ${tasks.length} Subtasks for ${meta.task_title}`,\n        summary: String(r.summary || 'Approve to add these dated subtasks to Google Tasks.'),\n        payload: { tasks }\n      },\n      json: true\n    });\n  } else {\n    await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${cfg.bridge_base_url}/discord/assistant-reply`,\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: {\n        channel_id: meta.channel_id,\n        channel_role: 'uni',\n        reply_to_message_id: meta.reply_to_message_id,\n        reply: String(r.summary || 'Could not generate subtasks.')\n      },\n      json: true\n    });\n  }\n  return [{ json: { ok: true, mode, tasks_count: tasks.length } }];\n}\n\n// uni_kickstart, uni_notes, study_plan, deep_research -> save .md & attach!\nconst subdir = mode === 'deep_research' ? 'research' : 'uni';\nconst suffix = mode === 'uni_kickstart' ? 'kickstart' : mode === 'uni_notes' ? 'notes' : mode === 'study_plan' ? 'study-plan' : 'research';\nconst mdContent = String(r.markdown_report || r.summary || '');\nconst mdFile = await writeFile.call(this, subdir, `${meta.today_pkt}-${slugify(r.title || meta.task_title)}-${suffix}.md`, mdContent);\n\nconst headerPrefix = mode === 'uni_kickstart'\n  ? `🚀 **Kickstart Ready — ${meta.task_title}**`\n  : mode === 'uni_notes'\n    ? `📝 **Study Notes Ready — ${meta.task_title}**`\n    : mode === 'study_plan'\n      ? `📖 **Study Plan Ready**`\n      : `🔎 **Deep Research — ${r.title || meta.task_title}**`;\n\nconst replyText = `${headerPrefix}\\n\\n${String(r.summary || 'Attached full Markdown report below.').slice(0, 3200)}\\n\\n📎 *Full report attached & saved in workspace:* \\`${mdFile.name}\\``;\n\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: `${cfg.bridge_base_url}/discord/assistant-reply`,\n  headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n  body: {\n    channel_id: meta.channel_id,\n    channel_role: mode.startsWith('uni_') ? 'uni' : 'assistant',\n    reply_to_message_id: meta.reply_to_message_id,\n    reply: replyText,\n    files: [{ path: mdFile.path, name: mdFile.name }]\n  },\n  json: true\n});\n\nreturn [{ json: { ok: true, mode, file: mdFile.name } }];"
+      },
+      "id": "wf13-deliver",
+      "name": "Save Artifacts & Deliver to Discord",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        260
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook (Duet Worker)": {
+      "main": [
+        [
+          {
+            "node": "Config (Worker)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config (Worker)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Worker)": {
+      "main": [
+        [
+          {
+            "node": "IF Auth Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Auth Valid": {
+      "main": [
+        [
+          {
+            "node": "GET Duet Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Duet Context": {
+      "main": [
+        [
+          {
+            "node": "Prepare Worker Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Worker Job": {
+      "main": [
+        [
+          {
+            "node": "IF Needs Courses First",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Needs Courses First": {
+      "main": [
+        [
+          {
+            "node": "Ask User to Set Courses",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call WF0 (AI Runner)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF0 (AI Runner)": {
+      "main": [
+        [
+          {
+            "node": "Save Artifacts & Deliver to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

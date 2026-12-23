@@ -1,0 +1,760 @@
+{
+  "id": "wf-01-inbox-router",
+  "name": "01 - Inbox Watcher & Router",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000001",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "orchestrator"
+    },
+    {
+      "name": "inbox"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF1: Inbox Watcher & Router (`wf-01-inbox-router`)\n\n- Polls unread Outlook emails every 5 minutes (or manually).\n- Set `bridge_secret` once in **Config (Bridge URL & Secret)** (or replace the `X-Bridge-Secret` header with an n8n Header Auth credential).\n- Loops 1 email at a time, deduplicates via `discord-bridge`, extracts via **WF2**, and routes:\n  - `spam` -> mark `ignored` in bridge + mark Outlook read\n  - `needs_clarification == true` -> **WF4** (`mode: \"clarify\"`) and pause BEFORE Google Sheets\n  - `needs_clarification == false` -> **WF3** (Google Sheets + cleanup), and if `action_required || priority == \"high\"` also **WF4** (`mode: \"notify\"`)",
+        "height": 260,
+        "width": 520,
+        "color": 5
+      },
+      "id": "wf1-sticky-note",
+      "name": "Pipeline Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "wf1-schedule-trigger",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        140,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wf1-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        140,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-bridge-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "cfg-bridge-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf1-config",
+      "name": "Config (Bridge URL & Secret)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        380,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 20,
+        "filters": {
+          "custom": "isRead eq false"
+        },
+        "options": {}
+      },
+      "id": "wf1-outlook-get",
+      "name": "Fetch Unread Outlook Emails",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        620,
+        280
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "wf1-split-batches",
+      "name": "Loop 1 Email at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        860,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/emails/{{ encodeURIComponent($json.id) }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf1-check-dedup",
+      "name": "Check Email Dedup (Bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-unseen",
+              "leftValue": "={{ $json.seen }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf1-if-unseen",
+      "name": "IF seen == false",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "map-msg-id",
+              "name": "message_id",
+              "value": "={{ $('Loop 1 Email at a Time').item.json.id }}",
+              "type": "string"
+            },
+            {
+              "id": "map-subject",
+              "name": "subject",
+              "value": "={{ $('Loop 1 Email at a Time').item.json.subject || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "map-sender",
+              "name": "sender",
+              "value": "={{ $('Loop 1 Email at a Time').item.json.from?.emailAddress?.address || $('Loop 1 Email at a Time').item.json.sender?.emailAddress?.address || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "map-received",
+              "name": "received_date",
+              "value": "={{ $('Loop 1 Email at a Time').item.json.receivedDateTime || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "map-body",
+              "name": "body",
+              "value": "={{ $('Loop 1 Email at a Time').item.json.body?.content || $('Loop 1 Email at a Time').item.json.bodyPreview || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf1-prepare-wf2-input",
+      "name": "Prepare Email Payload for WF2",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1580,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-02-data-extraction",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf1-call-wf2",
+      "name": "Call WF2 (Data Extraction)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1820,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-spam",
+              "leftValue": "={{ String($json.category || '').toLowerCase() }}",
+              "rightValue": "spam",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf1-if-spam",
+      "name": "IF category == spam",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2060,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/emails/{{ encodeURIComponent($json.message_id) }}/mark",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"status\": \"ignored\"\n}",
+        "options": {}
+      },
+      "id": "wf1-mark-spam-bridge",
+      "name": "Mark Spam Ignored (Bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2320,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "update",
+        "messageId": "={{ $('Loop 1 Email at a Time').item.json.id }}",
+        "updateFields": {
+          "isRead": true
+        }
+      },
+      "id": "wf1-mark-spam-read",
+      "name": "Mark Spam Read (Outlook)",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        2560,
+        60
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-clarify",
+              "leftValue": "={{ Boolean($json.needs_clarification) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf1-if-clarify",
+      "name": "IF needs_clarification == true",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2320,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "clarify-mode",
+              "name": "mode",
+              "value": "clarify",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "wf1-set-clarify-mode",
+      "name": "Set mode = clarify",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2580,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-04-discord-agent",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf1-call-wf4-clarify",
+      "name": "Call WF4 (Discord Clarify)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2820,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-03-sheets-writer",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf1-call-wf3",
+      "name": "Call WF3 (Sheets Writer & Cleanup)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2580,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-action-req",
+              "leftValue": "={{ Boolean($('IF needs_clarification == true').item.json.action_required) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "cond-high-prio",
+              "leftValue": "={{ String($('IF needs_clarification == true').item.json.priority || '').toLowerCase() }}",
+              "rightValue": "high",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "wf1-if-notify",
+      "name": "IF action_required or priority == high",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2820,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "notify-mode",
+              "name": "mode",
+              "value": "notify",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "wf1-set-notify-mode",
+      "name": "Set mode = notify",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3060,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-04-discord-agent",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf1-call-wf4-notify",
+      "name": "Call WF4 (Discord Notify)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3300,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge URL & Secret)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge URL & Secret)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Bridge URL & Secret)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Unread Outlook Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Unread Outlook Emails": {
+      "main": [
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop 1 Email at a Time": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Check Email Dedup (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Email Dedup (Bridge)": {
+      "main": [
+        [
+          {
+            "node": "IF seen == false",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF seen == false": {
+      "main": [
+        [
+          {
+            "node": "Prepare Email Payload for WF2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Email Payload for WF2": {
+      "main": [
+        [
+          {
+            "node": "Call WF2 (Data Extraction)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF2 (Data Extraction)": {
+      "main": [
+        [
+          {
+            "node": "IF category == spam",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF category == spam": {
+      "main": [
+        [
+          {
+            "node": "Mark Spam Ignored (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF needs_clarification == true",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Spam Ignored (Bridge)": {
+      "main": [
+        [
+          {
+            "node": "Mark Spam Read (Outlook)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Spam Read (Outlook)": {
+      "main": [
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF needs_clarification == true": {
+      "main": [
+        [
+          {
+            "node": "Set mode = clarify",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call WF3 (Sheets Writer & Cleanup)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set mode = clarify": {
+      "main": [
+        [
+          {
+            "node": "Call WF4 (Discord Clarify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF4 (Discord Clarify)": {
+      "main": [
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF3 (Sheets Writer & Cleanup)": {
+      "main": [
+        [
+          {
+            "node": "IF action_required or priority == high",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF action_required or priority == high": {
+      "main": [
+        [
+          {
+            "node": "Set mode = notify",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set mode = notify": {
+      "main": [
+        [
+          {
+            "node": "Call WF4 (Discord Notify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF4 (Discord Notify)": {
+      "main": [
+        [
+          {
+            "node": "Loop 1 Email at a Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

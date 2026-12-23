@@ -1,0 +1,244 @@
+{
+  "id": "wf-04-discord-agent",
+  "name": "04 - Discord Clarification & Alert Agent",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000004",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "subworkflow"
+    },
+    {
+      "name": "discord"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF4: Discord Clarification & Alert Agent (`wf-04-discord-agent`)\n\n- `mode == \"clarify\"`: POSTs to `/discord/clarify` with extracted fields and marks Outlook email as Read so WF1 does not re-ask every 5 minutes.\n- `mode == \"notify\"`: POSTs to `/discord/notify` for high-priority or action-required emails.",
+        "height": 180,
+        "width": 460,
+        "color": 2
+      },
+      "id": "wf4-sticky-note",
+      "name": "Discord Agent Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "wf4-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf4-cfg-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf4-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf4-config",
+      "name": "Config (Bridge URL & Secret)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-clarify-mode",
+              "leftValue": "={{ String($('Execute Workflow Trigger').first().json.mode || '').toLowerCase() }}",
+              "rightValue": "clarify",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf4-if-mode",
+      "name": "IF mode == clarify",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/discord/clarify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  message_id: $('Execute Workflow Trigger').first().json.message_id,\n  question: $('Execute Workflow Trigger').first().json.clarification_question,\n  extracted_json: $('Execute Workflow Trigger').first().json\n}) }}",
+        "options": {}
+      },
+      "id": "wf4-post-clarify",
+      "name": "POST /discord/clarify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "update",
+        "messageId": "={{ $('Execute Workflow Trigger').first().json.message_id }}",
+        "updateFields": {
+          "isRead": true
+        }
+      },
+      "id": "wf4-mark-read",
+      "name": "Mark Outlook Email Read",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        120
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/discord/notify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  message_id: $('Execute Workflow Trigger').first().json.message_id,\n  date: $('Execute Workflow Trigger').first().json.date,\n  sender: $('Execute Workflow Trigger').first().json.sender,\n  category: $('Execute Workflow Trigger').first().json.category,\n  amount: $('Execute Workflow Trigger').first().json.amount,\n  summary: $('Execute Workflow Trigger').first().json.summary,\n  action_required: $('Execute Workflow Trigger').first().json.action_required,\n  priority: $('Execute Workflow Trigger').first().json.priority,\n  notes: $('Execute Workflow Trigger').first().json.notes\n}) }}",
+        "options": {}
+      },
+      "id": "wf4-post-notify",
+      "name": "POST /discord/notify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        340
+      ]
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge URL & Secret)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Bridge URL & Secret)": {
+      "main": [
+        [
+          {
+            "node": "IF mode == clarify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF mode == clarify": {
+      "main": [
+        [
+          {
+            "node": "POST /discord/clarify",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "POST /discord/notify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /discord/clarify": {
+      "main": [
+        [
+          {
+            "node": "Mark Outlook Email Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

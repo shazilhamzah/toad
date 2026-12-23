@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Toad</title>
+<meta name="claude:search" content="Toad: a clickable app prototype for a personal AI agent. Chat with a daily brief, approvals and questions, channels, voice mode, tasks, a Make tab, plugins, sessions, memory, rules, routines and settings. Sample data.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0b0b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Toad">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@350..700&family=Newsreader:opsz,wght@6..72,400..500&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="root">
+  <nav id="drawer" aria-label="Channels"></nav>
+  <div id="app">
+    <div id="base">
+      <section class="page" id="p-chat" aria-label="Chat"><div class="scroll" id="log"><div class="col" role="log"></div></div>
+        <div class="veil btm"></div><div id="night"></div><p id="cap" aria-live="polite"></p>
+        <form class="dock" id="dock-chat"></form></section>
+      <section class="page" id="p-tasks" aria-label="Tasks"><svg id="ptr" class="toad" viewBox="-50 -50 100 100" aria-hidden="true"></svg><div class="scroll"><div class="col" id="tasks"></div></div><div class="veil btm"></div><form class="dock" id="dock-task"></form></section>
+      <section class="page" id="p-make" aria-label="Make"><div class="scroll"><div class="col" id="make"></div></div><div class="veil btm"></div><button id="fab" class="p" data-a="create" aria-label="Make something new"></button></section>
+      <div class="veil"></div>
+      <header class="bar" id="top"></header>
+      <div id="tabs"></div>
+    </div>
+    <div id="screens"></div>
+    <div id="dim"></div><div id="halo"></div>
+    <svg id="hero" class="toad" viewBox="-50 -50 100 100" aria-hidden="true"></svg>
+    <div id="toast" class="glass" role="status"><span></span><button hidden></button></div>
+    <div id="shade" data-a="drawer"></div>
+  </div>
+</div>
+<div id="scrim"></div>
+<div id="sheet" role="dialog" aria-modal="true" aria-labelledby="st" tabindex="-1" inert><div id="grip"></div><div id="sbody"></div></div>
+<div id="menu" class="glass" role="menu"></div>
+<input type="file" id="file" hidden multiple>
+<div id="splash"><svg class="toad" viewBox="-50 -50 100 100" role="img" aria-label="Toad"></svg></div>
+<script src="icons.js"></script>
+<script src="call.js"></script>
+<script src="note.js"></script>
+<script src="live.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

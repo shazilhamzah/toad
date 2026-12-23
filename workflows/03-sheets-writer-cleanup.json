@@ -1,0 +1,285 @@
+{
+  "id": "wf-03-sheets-writer",
+  "name": "03 - Sheets Writer & Cleanup",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000013",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "subworkflow"
+    },
+    {
+      "name": "sheets"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF3: Budget Sheets Writer & Cleanup (`wf-03-sheets-writer`)\n\nWrites directly into the **Budget** spreadsheet (`CONFIGURE_SPREADSHEET_ID`) using Google Sheets `values:append` (`insertDataOption=OVERWRITE` so side-by-side tables never shift):\n- **Expense**: `'Dec 2026'!A24:F124` (`Date | Category | Paid From | Amount (PKR) | Item | Notes`)\n- **Account Transfer**: `'Dec 2026'!H24:K44` (`From | To | Amount (PKR) | Notes`)\n- **Lending / Borrowing**: `'Lending & Borrowing'!A8:G200` (`Date | Month | Person | Type | Account | Amount (PKR) | Notes`)\n\nThen marks the Outlook email as Read and marks it `processed` in `discord-bridge`.",
+        "height": 260,
+        "width": 560,
+        "color": 3
+      },
+      "id": "wf3-sticky-note",
+      "name": "Sheets Writer Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "wf3-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        180,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf3-cfg-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf3-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            },
+            {
+              "id": "wf3-cfg-sheet-id",
+              "name": "budget_spreadsheet_id",
+              "value": "CONFIGURE_SPREADSHEET_ID",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf3-config",
+      "name": "Config (Bridge & Budget Sheet)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const tx = $('Execute Workflow Trigger').first().json || {};\nconst cfg = $('Config (Bridge & Budget Sheet)').first().json || {};\n\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\nconst isoDate = String(tx.date || new Date().toISOString().slice(0, 10)).slice(0, 10);\nconst dParts = isoDate.split('-').map(Number);\nconst dObj = (dParts.length === 3 && dParts[0] && dParts[1] && dParts[2])\n  ? new Date(Date.UTC(dParts[0], dParts[1] - 1, dParts[2]))\n  : new Date();\nconst monthTab = String(tx.month_tab || `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCFullYear()}`);\nconst dateDisplay = String(tx.date_display || `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCDate()}, ${dObj.getUTCFullYear()}`);\n\nconst entryType = String(tx.entry_type || 'expense').toLowerCase();\nlet amountPkr = Number(tx.amount_pkr);\nif (!Number.isFinite(amountPkr)) {\n  const m = String(tx.amount || '').replace(/,/g, '').match(/\\d+(?:\\.\\d+)?/);\n  amountPkr = m ? Number(m[0]) : 0;\n}\n\nconst shouldWrite = !['non_financial', 'spam'].includes(entryType) && amountPkr > 0;\nlet sheetRange = `'${monthTab}'!A24:F124`;\nlet values = [];\n\nif (entryType === 'lending') {\n  sheetRange = `'Lending & Borrowing'!A8:G200`;\n  values = [[\n    dateDisplay,\n    monthTab,\n    String(tx.person || tx.sender || 'Unknown'),\n    String(tx.lending_type || 'Lent'),\n    String(tx.account || 'Current Account'),\n    amountPkr,\n    String(tx.notes || tx.item || tx.summary || '')\n  ]];\n} else if (entryType === 'transfer') {\n  sheetRange = `'${monthTab}'!H24:K44`;\n  values = [[\n    String(tx.from_account || tx.account || 'Current Account'),\n    String(tx.to_account || 'Online Wallets'),\n    amountPkr,\n    String(tx.notes || tx.item || tx.summary || '')\n  ]];\n} else {\n  sheetRange = `'${monthTab}'!A24:F124`;\n  values = [[\n    dateDisplay,\n    String(tx.category || 'Other / Misc'),\n    String(tx.account || 'Current Account'),\n    amountPkr,\n    String(tx.item || tx.summary || tx.sender || 'Expense'),\n    String(tx.notes || '')\n  ]];\n}\n\nconst spreadsheetId = cfg.budget_spreadsheet_id || 'CONFIGURE_SPREADSHEET_ID';\nconst appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetRange)}:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE`;\n\nreturn [{\n  json: {\n    should_write: shouldWrite,\n    entry_type: entryType,\n    sheet_range: sheetRange,\n    append_url: appendUrl,\n    values,\n    message_id: String(tx.message_id || ''),\n    month_tab: monthTab,\n    amount_pkr: amountPkr\n  }\n}];"
+      },
+      "id": "wf3-build-payload",
+      "name": "Build Budget Sheet Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-should-write",
+              "leftValue": "={{ $json.should_write }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf3-if-write",
+      "name": "IF Financial Entry",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.append_url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: $json.values }) }}",
+        "options": {}
+      },
+      "id": "wf3-sheets-append-api",
+      "name": "Append to Budget Sheet (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        140
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CONFIGURE_SHEETS_CREDENTIAL",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "update",
+        "messageId": "={{ $('Build Budget Sheet Payload').first().json.message_id }}",
+        "updateFields": {
+          "isRead": true
+        }
+      },
+      "id": "wf3-outlook-read",
+      "name": "Mark Outlook Email Read",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        240
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge & Budget Sheet)').first().json.bridge_base_url }}/emails/{{ encodeURIComponent($('Build Budget Sheet Payload').first().json.message_id) }}/mark",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge & Budget Sheet)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"status\": \"processed\"\n}",
+        "options": {}
+      },
+      "id": "wf3-mark-processed",
+      "name": "Mark Processed (Bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1640,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge & Budget Sheet)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Bridge & Budget Sheet)": {
+      "main": [
+        [
+          {
+            "node": "Build Budget Sheet Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Budget Sheet Payload": {
+      "main": [
+        [
+          {
+            "node": "IF Financial Entry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Financial Entry": {
+      "main": [
+        [
+          {
+            "node": "Append to Budget Sheet (API)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Outlook Email Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Budget Sheet (API)": {
+      "main": [
+        [
+          {
+            "node": "Mark Outlook Email Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Outlook Email Read": {
+      "main": [
+        [
+          {
+            "node": "Mark Processed (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,577 @@
+{
+  "id": "wf-11-assistant-duet",
+  "name": "11 - Personal Assistant (Duet Co-Pilot)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000011",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "assistant"
+    },
+    {
+      "name": "duet"
+    },
+    {
+      "name": "discord"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF11: Personal Assistant — Duet Co-Pilot (`wf-11-assistant-duet`)\n\n- Webhook `POST /webhook/assistant-chat` (`responseMode: onReceived`), validates `X-Bridge-Secret`.\n- Fetches persistent Duet Brain context (`GET /assistant/context`: profile, enrolled courses, standing rules, reusable skills, reminders, quiet hours, active model profile, onboarding state), and Open Google Tasks (`@default`).\n- Injects any Discord uploaded file text (`attachments[]`) directly into the prompt.\n- Calls `WF0` (`wf-00-ai-runner`) using the selected model/effort profile (or active skill's preferred profile).\n- Persists AI `memory_updates` (`profile_updates`, `add_rules`, `upsert_skills`, `add_reminders`, `onboarding_done`) back to `POST /assistant/memory`.\n- Routes actions safely:\n  - `create_task` -> creates Google Task\n  - `draft_email` -> saves Gmail draft (never auto-sends)\n  - `request_approval` -> posts code-locked `✅ Approve / ❌ Cancel` card (`/discord/assistant-approve`) for risky actions (`send_email`, `create_batch_tasks`, `run_backup`)\n  - `deep_research` -> triggers **WF13** to save a full `.md` report & attach it in Discord\n  - `start_task` -> hands a multi-step job to the `duet-agent` service (`127.0.0.1:3457`)\n  - `none` -> replies directly to Discord.",
+        "height": 340,
+        "width": 620,
+        "color": 4
+      },
+      "id": "wf11-sticky-note",
+      "name": "Assistant Co-Pilot Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        120,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "assistant-chat",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "wf11-webhook",
+      "name": "Webhook (Assistant Chat)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        140,
+        240
+      ],
+      "webhookId": "assistant-chat"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf11-cfg-bridge-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf11-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf11-config",
+      "name": "Config (Assistant)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        360,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf11-cond-secret",
+              "leftValue": "={{ String($('Webhook (Assistant Chat)').first().json.headers['x-bridge-secret'] || '') }}",
+              "rightValue": "={{ $('Config (Assistant)').first().json.bridge_secret }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf11-if-auth",
+      "name": "IF X-Bridge-Secret Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        580,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: 'Unauthorized' } }];"
+      },
+      "id": "wf11-unauthorized",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config (Assistant)').first().json.bridge_base_url }}/assistant/context",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Assistant)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "wf11-get-context",
+      "name": "GET Duet Context",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        180
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "getAll",
+        "task": "@default",
+        "returnAll": true,
+        "additionalFields": {
+          "showCompleted": false
+        }
+      },
+      "id": "wf11-get-tasks",
+      "name": "Get Open Google Tasks",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        1260,
+        180
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const wh = $('Webhook (Assistant Chat)').first().json || {};\nconst payload = (wh.body && typeof wh.body === 'object') ? wh.body : wh;\nconst channelId = String(payload.channel_id || '');\nconst replyToMessageId = String(payload.reply_to_message_id || '');\nconst userMessage = String(payload.user_message || '').trim();\nconst rawHistory = Array.isArray(payload.history) ? payload.history : [];\nconst history = rawHistory.slice(-8);\nconst triggerMode = String(payload.trigger_mode || '').trim().toLowerCase();\nconst attachments = Array.isArray(payload.attachments) ? payload.attachments : [];\n// File text is untrusted: if any is in this prompt (this message or recent history), memory changes need a tap to save.\n// A full history that opens mid-exchange may have cut off the upload itself, so treat that as file-derived too.\nconst fromFiles = attachments.length > 0\n  || history.some((h) => String(h?.content || '').includes('[Attachments:'))\n  || (history.length >= 8 && history[0]?.role === 'assistant');\n\nconst fetchedCtx = $('GET Duet Context').first().json || {};\nconst ctx = (fetchedCtx && fetchedCtx.ok === true)\n  ? fetchedCtx\n  : (payload.context && typeof payload.context === 'object' ? payload.context : {});\n\nconst profile = (ctx.profile && typeof ctx.profile === 'object') ? ctx.profile : {};\nconst rules = Array.isArray(ctx.rules) ? ctx.rules : [];\nconst skills = Array.isArray(ctx.skills) ? ctx.skills.filter((s) => s && s.enabled !== false) : [];\nconst reminders = Array.isArray(ctx.reminders) ? ctx.reminders : [];\nconst onboardingActive = Boolean(ctx.onboarding_active || triggerMode === 'onboard');\nconst activeSkill = (payload.active_skill && typeof payload.active_skill === 'object') ? payload.active_skill : null;\n\nconst modelProfile = (payload.model_override && typeof payload.model_override === 'object')\n  ? payload.model_override\n  : (ctx.active_model_profile && typeof ctx.active_model_profile === 'object'\n    ? ctx.active_model_profile\n    : { id: 'balanced', label: 'Balanced — Gemini Neon (Medium)', model: 'gemini-4-neon-medium', effort: 'medium', timeout_sec: 150 });\n\nconst pkt = new Date(Date.now() + 5 * 60 * 60 * 1000);\nconst DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\nconst pad2 = (n) => String(n).padStart(2, '0');\nconst pktDateStr = `${pkt.getUTCFullYear()}-${pad2(pkt.getUTCMonth() + 1)}-${pad2(pkt.getUTCDate())}`;\nconst pktTimeStr = `${pad2(pkt.getUTCHours())}:${pad2(pkt.getUTCMinutes())} PKT`;\nconst pktDisplay = `${DAYS[pkt.getUTCDay()]}, ${MONTHS[pkt.getUTCMonth()]} ${pkt.getUTCDate()}, ${pkt.getUTCFullYear()} ${pktTimeStr}`;\n\nconst profileEntries = Object.entries(profile).filter(([, v]) => String(v || '').trim() !== '');\nconst profileSection = profileEntries.length > 0\n  ? profileEntries.map(([k, v]) => `- ${k}: ${String(v).trim()}`).join('\\n')\n  : '(No profile saved yet — user can run /onboard or tell you their courses, goals, and preferences anytime.)';\n\nconst rulesSection = rules.length > 0\n  ? rules.map((r) => `- [#${r.id} ${String(r.kind || 'rule').toUpperCase()}] ${String(r.content || '')}`).join('\\n')\n  : '- Follow strict safety: never send emails, buy, post, or delete without explicit approval.';\n\nconst skillsSection = skills.length > 0\n  ? skills.map((s) => `- ${s.name} (${s.default_profile}): ${s.description}`).join('\\n')\n  : '(No skills saved yet.)';\n\nconst remindersSection = reminders.length > 0\n  ? reminders.slice(0, 12).map((r) => `- #${r.id}: ${r.title} [Next: ${r.due_pkt}, ${r.recurrence}${r.skill_name ? ', skill:' + r.skill_name : ''}]`).join('\\n')\n  : '(No active reminders)';\n\nconst attachmentsSection = attachments.length > 0\n  ? attachments.map((a, idx) => `--- UPLOADED FILE ${idx + 1}: ${a.original_name || a.filename} (${a.chars || 0} chars, method: ${a.method || 'n/a'}) ---\\n${String(a.text || a.error || '').slice(0, 18000)}`).join('\\n\\n')\n  : '(No files attached to this message)';\n\nconst taskItems = $('Get Open Google Tasks').all();\nconst validTasks = taskItems.map((it) => it.json || {}).filter((t) => t && t.title && !t.error);\nlet tasksSection = 'No open tasks (or Google Tasks unconfigured).';\nif (validTasks.length > 0) {\n  tasksSection = validTasks.slice(0, 25).map((t) => {\n    const due = t.due ? String(t.due).slice(0, 10) : 'No due date';\n    const notes = t.notes ? ` — ${String(t.notes).replace(/\\s+/g, ' ').slice(0, 100)}` : '';\n    return `- ${t.title} [Due: ${due}]${notes}`;\n  }).join('\\n');\n}\n\nconst historySection = history.length > 0\n  ? history.map((h) => `${String(h.role || 'user').toUpperCase()}: ${String(h.content || '')}`).join('\\n')\n  : '(No prior messages)';\n\nconst systemParts = [\n  'You are a sharp, proactive personal AI co-pilot (Claude Duet style) operating inside Discord #assistant.',\n  'You have live access to the user\\'s persistent Profile (including uni courses & life goals), Standing Safety Rules, Reusable Skills, Active Reminders, Uploaded Files, PKT time, and open Google Tasks.',\n  'Answer directly and concisely using real context. Never invent numbers, courses, or tasks.',\n  'Money is not your job: you have no budget data. For balances, expenses, transfers, or IOUs, point the user to Budget Bot in #budget and do not repeat figures from earlier messages.',\n  'STRICTLY obey every SAFETY and RULE entry in memory.',\n  '',\n  'MEMORY, SKILLS & REMINDERS SELF-MANAGEMENT:',\n  '- Save durable personal info via memory_updates.profile_updates using ONLY keys: identity, courses, goals, weekly_rhythm, tools_and_projects, topics, update_prefs, summary.',\n  '- Save standing rules/facts via memory_updates.add_rules as { \"kind\": \"rule|fact|safety\", \"content\": \"...\" }.',\n  '- Create/update reusable skills via memory_updates.upsert_skills as { \"name\": \"kebab-case\", \"description\": \"...\", \"instructions\": \"...\", \"default_profile\": \"fast|balanced|deep\" }.',\n  '- Schedule reminders or recurring skill jobs via memory_updates.add_reminders as { \"title\": \"...\", \"message\": \"...\", \"due_at\": \"YYYY-MM-DD HH:MM\" (PKT local time), \"recurrence\": \"once|daily|weekdays|weekly\", \"skill_name\": \"optional skill name or empty\" }.',\n  '- Only populate memory_updates when genuinely NEW or UPDATED info/reminders are requested.',\n  '',\n  'ACTIONS (CODE-ENFORCED SAFETY):',\n  '- action=\"create_task\": when the user clearly asks to add a single Google Task.',\n  '- action=\"draft_email\": when the user asks to draft an email (saved to Gmail Drafts, NOT sent).',\n  '- action=\"request_approval\": REQUIRED whenever the user wants an external/batch/sensitive action executed — set approval_request = { \"action_type\": \"send_email | create_batch_tasks | run_backup\", \"title\": \"...\", \"summary\": \"...\", \"payload\": { ... } }. For send_email payload is { to, subject, body }; for create_batch_tasks payload is { tasks: [{ title, due_date, notes }] }. NEVER claim an email was sent — tell them you posted an Approve button below.',\n  '- action=\"deep_research\": when the user asks for deep research / a saved Markdown report on a topic — set research_topic to the exact topic so WF13 builds and attaches a full .md report.',\n  '- action=\"start_task\": when the job needs several steps, or needs looking something up in university email, a calendar, or saved files (you cannot see those here). Set task_goal to the full job in one or two sentences, with every detail the user gave. A step-by-step agent then does it and posts the result. In reply, just say you are starting on it; never guess the outcome.',\n  '- Otherwise set action=\"none\".'\n];\n\nif (onboardingActive) {\n  systemParts.push(\n    '',\n    'ONBOARDING INTERVIEW MODE IS ACTIVE:',\n    '- Ask ONE concise question at a time (max 8 total across conversation).',\n    '- Cover: (1) identity + current uni courses & sections, (2) main uni & personal goals, (3) typical weekly schedule, (4) tools & active side projects, (5) topics/news interests, (6) proactive help preferences (uni & non-uni), (7) update style & quiet hours.',\n    '- Incrementally save answers into memory_updates.profile_updates on each turn.',\n    '- When complete (or user says done/skip), synthesize a <900-char profile into memory_updates.profile_updates.summary, set memory_updates.onboarding_done = true, and show everything you saved.'\n  );\n}\n\nif (activeSkill) {\n  systemParts.push(\n    '',\n    `ACTIVE SKILL TRIGGERED: ${activeSkill.name}`,\n    `Follow these skill instructions closely: ${activeSkill.instructions}`\n  );\n}\n\nsystemParts.push(\n  '',\n  'Return STRICT JSON ONLY with this exact schema (no markdown code fences):',\n  '{',\n  '  \"reply\": \"Helpful markdown answer for Discord (max 3600 chars)\",',\n  '  \"action\": \"none | create_task | draft_email | request_approval | deep_research | start_task\",',\n  '  \"task_goal\": \"full job if action=start_task else empty\",',\n  '  \"task_title\": \"\",',\n  '  \"task_due\": \"\",',\n  '  \"task_notes\": \"\",',\n  '  \"draft_to\": \"\",',\n  '  \"draft_subject\": \"\",',\n  '  \"draft_body\": \"\",',\n  '  \"research_topic\": \"topic if action=deep_research else empty\",',\n  '  \"approval_request\": { \"action_type\": \"\", \"title\": \"\", \"summary\": \"\", \"payload\": {} },',\n  '  \"memory_updates\": {',\n  '    \"profile_updates\": {},',\n  '    \"add_rules\": [],',\n  '    \"upsert_skills\": [],',\n  '    \"add_reminders\": [],',\n  '    \"onboarding_done\": false',\n  '  }',\n  '}'\n);\n\nconst userPrompt = [\n  '=== CURRENT DATE/TIME (PKT) ===',\n  `${pktDisplay} (ISO Date: ${pktDateStr}) | Quiet Hours: ${ctx.quiet_hours || '23:00-07:00'}`,\n  '',\n  '=== USER PROFILE (PERSISTENT) ===',\n  profileSection,\n  '',\n  '=== STANDING RULES & SAFETY GUARDRAILS ===',\n  rulesSection,\n  '',\n  '=== AVAILABLE SKILLS ===',\n  skillsSection,\n  '',\n  '=== ACTIVE REMINDERS & SCHEDULED JOBS ===',\n  remindersSection,\n  '',\n  '=== UPLOADED FILES IN THIS MESSAGE ===',\n  attachmentsSection,\n  '',\n  '=== OPEN GOOGLE TASKS ===',\n  tasksSection,\n  '',\n  '=== RECENT #assistant CONVERSATION (LAST 8) ===',\n  historySection,\n  '',\n  '=== USER MESSAGE ===',\n  userMessage\n].join('\\n');\n\nreturn [{\n  json: {\n    system_prompt: systemParts.join('\\n'),\n    user_prompt: userPrompt,\n    expect_json: true,\n    warm: true,\n    model: String(modelProfile.model || ''),\n    effort: String(modelProfile.effort || 'medium'),\n    timeout_sec: Number(modelProfile.timeout_sec || 150),\n    _meta: {\n      channel_id: channelId,\n      reply_to_message_id: replyToMessageId,\n      user_message: userMessage,\n      attachments,\n      from_files: fromFiles,\n      model_profile_id: String(modelProfile.id || 'balanced'),\n      active_skill_name: activeSkill ? String(activeSkill.name || '') : ''\n    }\n  }\n}];"
+      },
+      "id": "wf11-build-prompt",
+      "name": "Build Duet Co-Pilot Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-00-ai-runner",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf11-call-wf0",
+      "name": "Call WF0 (AI Runner)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1700,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiOut = $input.first().json || {};\nconst meta = $('Build Duet Co-Pilot Prompt').first().json._meta || {};\nconst VALID_ACTIONS = ['none', 'create_task', 'draft_email', 'request_approval', 'deep_research', 'start_task'];\n\nlet r = {};\nif (aiOut.ok && aiOut.result && typeof aiOut.result === 'object') {\n  r = aiOut.result;\n} else {\n  const fallbackText = aiOut.raw ? String(aiOut.raw).slice(0, 3200) : `Sorry, I hit an AI error: ${aiOut.error || 'empty response'}`;\n  return [{\n    json: {\n      channel_id: meta.channel_id || '',\n      reply_to_message_id: meta.reply_to_message_id || '',\n      user_message: meta.user_message || '',\n      attachments: meta.attachments || [],\n      reply: fallbackText,\n      action: 'none',\n      task_title: '',\n      task_due: '',\n      task_notes: '',\n      draft_to: '',\n      draft_subject: '',\n      draft_body: '',\n      research_topic: '',\n      approval_request: null,\n      memory_updates: { profile_updates: {}, add_rules: [], upsert_skills: [], add_reminders: [], onboarding_done: false },\n      has_memory_updates: false\n    }\n  }];\n}\n\nconst rawAction = String(r.action || 'none').trim().toLowerCase();\nconst action = VALID_ACTIONS.includes(rawAction) ? rawAction : 'none';\nconst reply = String(r.reply || 'Done.').slice(0, 3600);\n\nconst rawMem = (r.memory_updates && typeof r.memory_updates === 'object') ? r.memory_updates : {};\nconst profileUpdates = (rawMem.profile_updates && typeof rawMem.profile_updates === 'object' && !Array.isArray(rawMem.profile_updates)) ? rawMem.profile_updates : {};\nconst addRules = Array.isArray(rawMem.add_rules) ? rawMem.add_rules : [];\nconst upsertSkills = Array.isArray(rawMem.upsert_skills) ? rawMem.upsert_skills : [];\nconst addReminders = Array.isArray(rawMem.add_reminders) ? rawMem.add_reminders : [];\nconst onboardingDone = rawMem.onboarding_done === true;\n\nconst hasMemoryUpdates =\n  Object.keys(profileUpdates).length > 0 ||\n  addRules.length > 0 ||\n  upsertSkills.length > 0 ||\n  addReminders.length > 0 ||\n  onboardingDone;\n\nconst rawAppr = (r.approval_request && typeof r.approval_request === 'object') ? r.approval_request : null;\n\nreturn [{\n  json: {\n    channel_id: meta.channel_id || '',\n    reply_to_message_id: meta.reply_to_message_id || '',\n    user_message: meta.user_message || '',\n    attachments: meta.attachments || [],\n    reply,\n    action,\n    task_title: String(r.task_title || '').trim(),\n    task_due: String(r.task_due || '').trim(),\n    task_notes: String(r.task_notes || '').trim(),\n    draft_to: String(r.draft_to || '').trim(),\n    draft_subject: String(r.draft_subject || '').trim(),\n    draft_body: String(r.draft_body || '').trim(),\n    research_topic: String(r.research_topic || meta.user_message || '').trim(),\n    task_goal: String(r.task_goal || meta.user_message || '').trim(),\n    from_files: meta.from_files !== false,\n    approval_request: rawAppr,\n    memory_updates: {\n      profile_updates: profileUpdates,\n      add_rules: addRules,\n      upsert_skills: upsertSkills,\n      add_reminders: addReminders,\n      onboarding_done: onboardingDone\n    },\n    memory_request: {\n      profile_updates: profileUpdates,\n      add_rules: addRules,\n      upsert_skills: upsertSkills,\n      add_reminders: addReminders,\n      onboarding_done: onboardingDone,\n      requires_confirmation: meta.from_files !== false,\n      channel_id: meta.channel_id || ''\n    },\n    has_memory_updates: hasMemoryUpdates\n  }\n}];"
+      },
+      "id": "wf11-parse-ai",
+      "name": "Parse Duet AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf11-cond-mem",
+              "leftValue": "={{ Boolean($json.has_memory_updates) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf11-if-memory",
+      "name": "IF Has Memory Updates",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2140,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Assistant)').first().json.bridge_base_url }}/assistant/memory",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Assistant)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.memory_request) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "wf11-save-memory",
+      "name": "POST /assistant/memory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2360,
+        60
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('Parse Duet AI Response').first().json || {};\nconst memRes = $input.first().json || {};\nconst saved = Array.isArray(memRes.saved) ? memRes.saved : [];\nlet reply = String(parsed.reply || 'Done.');\nlet note = '';\nif (memRes.pending_approval === true) {\n  note = '🧠 *Not saved yet: a file was involved, so check the card and tap **Save to Memory** to keep it.*';\n} else if (saved.length > 0) {\n  note = `🧠 *Saved to Duet memory:* \\`${saved.join(', ')}\\``;\n} else if (memRes.error) {\n  note = '⚠️ *Could not save this to memory. Please try again.*';\n}\nif (note) reply = `${reply.slice(0, 3600)}\\n\\n${note}`;\nreturn [{ json: { ...parsed, reply } }];"
+      },
+      "id": "wf11-append-memory-note",
+      "name": "Append Memory Confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2580,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: $input.first().json || {} }];"
+      },
+      "id": "wf11-prepare-action",
+      "name": "Prepare Action State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf11-cond-task",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "create_task",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf11-if-task",
+      "name": "IF Create Task",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3020,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "task": "@default",
+        "title": "={{ $json.task_title || 'Untitled Task' }}",
+        "additionalFields": {
+          "dueDate": "={{ $json.task_due ? ($json.task_due + 'T00:00:00.000Z') : '' }}",
+          "notes": "={{ $json.task_notes || '' }}"
+        }
+      },
+      "id": "wf11-create-task",
+      "name": "Create Google Task",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        3260,
+        0
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('Prepare Action State').first().json || {};\nconst res = $input.first().json || {};\nconst ok = !res.error && Boolean(res.id || res.title);\nlet reply = String(parsed.reply || '');\nif (ok) {\n  const dueText = parsed.task_due ? ` (due ${parsed.task_due})` : '';\n  reply = `${reply}\\n\\n✅ **Task created:** ${parsed.task_title}${dueText}`.slice(0, 3900);\n} else {\n  const errMsg = res.error?.message || res.error || 'Google Tasks unavailable';\n  reply = `${reply}\\n\\n⚠️ Could not create Google Task: ${errMsg}`.slice(0, 3900);\n}\nreturn [{ json: { channel_id: parsed.channel_id, reply_to_message_id: parsed.reply_to_message_id, user_message: parsed.user_message, reply, action: parsed.action, action_result: { ok, type: 'create_task' } } }];"
+      },
+      "id": "wf11-format-task",
+      "name": "Format Task Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf11-cond-draft",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "draft_email",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf11-if-draft",
+      "name": "IF Draft Email",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3260,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $json.draft_subject || '(No Subject)' }}",
+        "message": "={{ $json.draft_body || '' }}",
+        "options": {
+          "sendTo": "={{ $json.draft_to || '' }}"
+        }
+      },
+      "id": "wf11-create-draft",
+      "name": "Create Gmail Draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        3480,
+        160
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsed = $('Prepare Action State').first().json || {};\nconst res = $input.first().json || {};\nconst ok = !res.error && Boolean(res.id || res.message);\nlet reply = String(parsed.reply || '');\nif (ok) {\n  const toLabel = parsed.draft_to ? ` to \\`${parsed.draft_to}\\`` : '';\n  reply = `${reply}\\n\\n✉️ **Gmail draft saved** (not sent)${toLabel} — *${parsed.draft_subject || '(No Subject)'}*`.slice(0, 3900);\n} else {\n  const errMsg = res.error?.message || res.error || 'Gmail unavailable';\n  reply = `${reply}\\n\\n⚠️ Could not create Gmail draft: ${errMsg}`.slice(0, 3900);\n}\nreturn [{ json: { channel_id: parsed.channel_id, reply_to_message_id: parsed.reply_to_message_id, user_message: parsed.user_message, reply, action: parsed.action, action_result: { ok, type: 'draft_email' } } }];"
+      },
+      "id": "wf11-format-draft",
+      "name": "Format Draft Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3700,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Assistant)').first().json;\nconst parsed = $('Prepare Action State').first().json || {};\nlet reply = String(parsed.reply || 'Done.');\nlet actionResult = { ok: true, type: parsed.action || 'none' };\n\nif (parsed.action === 'request_approval' && parsed.approval_request && parsed.approval_request.action_type) {\n  const apr = parsed.approval_request;\n  try {\n    await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${cfg.bridge_base_url}/discord/assistant-approve`,\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: {\n        channel_id: parsed.channel_id,\n        action_type: apr.action_type,\n        title: apr.title || 'Confirm Action',\n        summary: apr.summary || 'Review and confirm before execution.',\n        payload: apr.payload || {}\n      },\n      json: true\n    });\n    reply = `${reply}\\n\\n🔐 *Approval card posted below — nothing will run until you tap **Approve & Execute**.*`.slice(0, 3900);\n  } catch (err) {\n    reply = `${reply}\\n\\n⚠️ Could not create approval card: ${err.message}`.slice(0, 3900);\n  }\n} else if (parsed.action === 'start_task') {\n  try {\n    const started = await this.helpers.httpRequest({\n      method: 'POST',\n      url: 'http://127.0.0.1:3457/tasks',\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: { goal: parsed.task_goal, channel_id: parsed.channel_id, from_files: parsed.from_files },\n      json: true,\n      timeout: 10000\n    });\n    reply = `${reply}\\n\\n⚙️ *Started task #${started.id}. You can follow or stop it in this channel.*`.slice(0, 3900);\n  } catch (err) {\n    reply = `${reply}\\n\\n⚠️ Could not start the task: ${err.message}`.slice(0, 3900);\n  }\n} else if (parsed.action === 'deep_research') {\n  try {\n    await this.helpers.httpRequest({\n      method: 'POST',\n      url: 'http://127.0.0.1:5678/webhook/duet-worker',\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: {\n        mode: 'deep_research',\n        channel_id: parsed.channel_id,\n        reply_to_message_id: parsed.reply_to_message_id,\n        topic: parsed.research_topic || parsed.user_message,\n        attachments: parsed.attachments || []\n      },\n      json: true\n    });\n    reply = `${reply}\\n\\n🔎 *Deep research worker launched — I'll attach the full Markdown report here shortly.*`.slice(0, 3900);\n  } catch (err) {\n    reply = `${reply}\\n\\n⚠️ Could not start deep research worker: ${err.message}`.slice(0, 3900);\n  }\n}\n\nreturn [{\n  json: {\n    channel_id: parsed.channel_id,\n    reply_to_message_id: parsed.reply_to_message_id,\n    user_message: parsed.user_message,\n    reply,\n    action: parsed.action,\n    action_result: actionResult\n  }\n}];"
+      },
+      "id": "wf11-format-none",
+      "name": "Handle Approval / Research / Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Assistant)').first().json.bridge_base_url }}/discord/assistant-reply",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Assistant)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  channel_id: $json.channel_id,\n  reply_to_message_id: $json.reply_to_message_id,\n  reply: $json.reply,\n  action: $json.action,\n  action_result: $json.action_result,\n  user_message: $json.user_message\n}) }}",
+        "options": {}
+      },
+      "id": "wf11-post-reply",
+      "name": "POST /discord/assistant-reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3960,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook (Assistant Chat)": {
+      "main": [[{ "node": "Config (Assistant)", "type": "main", "index": 0 }]]
+    },
+    "Config (Assistant)": {
+      "main": [[{ "node": "IF X-Bridge-Secret Valid", "type": "main", "index": 0 }]]
+    },
+    "IF X-Bridge-Secret Valid": {
+      "main": [
+        [{ "node": "GET Duet Context", "type": "main", "index": 0 }],
+        [{ "node": "Reject Unauthorized", "type": "main", "index": 0 }]
+      ]
+    },
+    "GET Duet Context": {
+      "main": [[{ "node": "Get Open Google Tasks", "type": "main", "index": 0 }]]
+    },
+    "Get Open Google Tasks": {
+      "main": [[{ "node": "Build Duet Co-Pilot Prompt", "type": "main", "index": 0 }]]
+    },
+    "Build Duet Co-Pilot Prompt": {
+      "main": [[{ "node": "Call WF0 (AI Runner)", "type": "main", "index": 0 }]]
+    },
+    "Call WF0 (AI Runner)": {
+      "main": [[{ "node": "Parse Duet AI Response", "type": "main", "index": 0 }]]
+    },
+    "Parse Duet AI Response": {
+      "main": [[{ "node": "IF Has Memory Updates", "type": "main", "index": 0 }]]
+    },
+    "IF Has Memory Updates": {
+      "main": [
+        [{ "node": "POST /assistant/memory", "type": "main", "index": 0 }],
+        [{ "node": "Prepare Action State", "type": "main", "index": 0 }]
+      ]
+    },
+    "POST /assistant/memory": {
+      "main": [[{ "node": "Append Memory Confirmation", "type": "main", "index": 0 }]]
+    },
+    "Append Memory Confirmation": {
+      "main": [[{ "node": "Prepare Action State", "type": "main", "index": 0 }]]
+    },
+    "Prepare Action State": {
+      "main": [[{ "node": "IF Create Task", "type": "main", "index": 0 }]]
+    },
+    "IF Create Task": {
+      "main": [
+        [{ "node": "Create Google Task", "type": "main", "index": 0 }],
+        [{ "node": "IF Draft Email", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Google Task": {
+      "main": [[{ "node": "Format Task Reply", "type": "main", "index": 0 }]]
+    },
+    "Format Task Reply": {
+      "main": [[{ "node": "POST /discord/assistant-reply", "type": "main", "index": 0 }]]
+    },
+    "IF Draft Email": {
+      "main": [
+        [{ "node": "Create Gmail Draft", "type": "main", "index": 0 }],
+        [{ "node": "Handle Approval / Research / Reply", "type": "main", "index": 0 }]
+      ]
+    },
+    "Create Gmail Draft": {
+      "main": [[{ "node": "Format Draft Reply", "type": "main", "index": 0 }]]
+    },
+    "Format Draft Reply": {
+      "main": [[{ "node": "POST /discord/assistant-reply", "type": "main", "index": 0 }]]
+    },
+    "Handle Approval / Research / Reply": {
+      "main": [[{ "node": "POST /discord/assistant-reply", "type": "main", "index": 0 }]]
+    }
+  }
+}

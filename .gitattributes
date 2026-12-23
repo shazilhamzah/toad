@@ -1,0 +1,3 @@
+# The phone needs LF line endings, even when edited on Windows
+* text=auto eol=lf
+*.pdf binary

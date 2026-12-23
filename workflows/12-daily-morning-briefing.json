@@ -1,0 +1,391 @@
+{
+  "id": "wf-12-morning-briefing",
+  "name": "12 - Daily Morning Briefing",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000012",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "briefing"
+    },
+    {
+      "name": "assistant"
+    },
+    {
+      "name": "discord"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF12: Goal-Aware Daily Morning Briefing (`wf-12-morning-briefing`)\n\n- Triggers: Daily at 08:00 PKT (`0 8 * * *`), Manual Trigger, and `POST /webhook/run-briefing` (`X-Bridge-Secret`).\n- Fetches Duet Context (`GET /assistant/context`: goals, topics, reminders), Open Google Tasks (`@default`), and Today's Outlook Calendar Events (`CONFIGURE_OUTLOOK_CREDENTIAL`).\n- Deterministic core (Tasks, Today's Calendar, Active Reminders) + fast `WF0` (`gemini-4-hydrogen-low`, `continueOnFail: true`) **Today's Focus** tailored to your goals & topics.\n- Posts embed to `POST /discord/notify` with `channel_role: \"assistant\"`.",
+        "height": 260,
+        "width": 600,
+        "color": 5
+      },
+      "id": "wf12-sticky-note",
+      "name": "Morning Briefing Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        120,
+        -150
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "wf12-schedule-trigger",
+      "name": "Daily 08:00 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        140,
+        140
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wf12-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "run-briefing",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "wf12-webhook-trigger",
+      "name": "Webhook (Run Briefing)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        140,
+        460
+      ],
+      "webhookId": "run-briefing"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf12-cfg-bridge-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf12-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf12-config",
+      "name": "Config (Briefing)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf12-cond-auth",
+              "leftValue": "={{ !$('Webhook (Run Briefing)').isExecuted || String($('Webhook (Run Briefing)').first().json.headers['x-bridge-secret'] || '') === $('Config (Briefing)').first().json.bridge_secret }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf12-if-auth",
+      "name": "IF Trigger Auth Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: 'Unauthorized' } }];"
+      },
+      "id": "wf12-unauthorized",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config (Briefing)').first().json.bridge_base_url }}/assistant/context",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Briefing)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "wf12-get-context",
+      "name": "GET Duet Context",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        860,
+        240
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "getAll",
+        "task": "@default",
+        "returnAll": true,
+        "additionalFields": {
+          "showCompleted": false
+        }
+      },
+      "id": "wf12-get-tasks",
+      "name": "Get Open Google Tasks",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        240
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/calendarView",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "startDateTime",
+              "value": "={{ $now.setZone('Asia/Karachi').startOf('day').toUTC().toISO() }}"
+            },
+            {
+              "name": "endDateTime",
+              "value": "={{ $now.setZone('Asia/Karachi').endOf('day').toUTC().toISO() }}"
+            },
+            {
+              "name": "$orderby",
+              "value": "start/dateTime"
+            },
+            {
+              "name": "$top",
+              "value": "50"
+            },
+            {
+              "name": "$select",
+              "value": "id,subject,start,end,isAllDay,location,organizer,bodyPreview"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "outlook.timezone=\"UTC\""
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "wf12-get-calendar",
+      "name": "Get Outlook Calendar Events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        240
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Briefing)').first().json || {};\nconst ctx = $('GET Duet Context').first().json || {};\nconst profile = (ctx.profile && typeof ctx.profile === 'object') ? ctx.profile : {};\nconst reminders = Array.isArray(ctx.reminders) ? ctx.reminders : [];\n\nconst pkt = new Date(Date.now() + 5 * 60 * 60 * 1000);\nconst DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\nconst pad2 = (n) => String(n).padStart(2, '0');\nconst todayIso = `${pkt.getUTCFullYear()}-${pad2(pkt.getUTCMonth() + 1)}-${pad2(pkt.getUTCDate())}`;\nconst plus7 = new Date(pkt.getTime() + 7 * 24 * 60 * 60 * 1000);\nconst plus7Iso = `${plus7.getUTCFullYear()}-${pad2(plus7.getUTCMonth() + 1)}-${pad2(plus7.getUTCDate())}`;\nconst dateLabel = `${DAYS[pkt.getUTCDay()]}, ${MONTHS[pkt.getUTCMonth()]} ${pkt.getUTCDate()}, ${pkt.getUTCFullYear()}`;\n\n// Tasks\nconst rawTasks = $('Get Open Google Tasks').all();\nconst tasks = rawTasks.map((it) => it.json || {}).filter((t) => t && t.title && !t.error);\nconst overdue = [];\nconst dueToday = [];\nconst upcoming = [];\nconst unscheduled = [];\nfor (const t of tasks) {\n  const due = t.due ? String(t.due).slice(0, 10) : '';\n  if (!due) unscheduled.push(t.title);\n  else if (due < todayIso) overdue.push(`• ${t.title} *(was ${due})*`);\n  else if (due === todayIso) dueToday.push(`• ${t.title}`);\n  else if (due <= plus7Iso) upcoming.push(`• ${t.title} *(${due})*`);\n}\nconst taskLines = [];\nif (overdue.length > 0) taskLines.push(`**Overdue (${overdue.length})**\\n${overdue.slice(0, 5).join('\\n')}`);\nif (dueToday.length > 0) taskLines.push(`**Due Today (${dueToday.length})**\\n${dueToday.slice(0, 5).join('\\n')}`);\nif (upcoming.length > 0) taskLines.push(`**Next 7 Days (${upcoming.length})**\\n${upcoming.slice(0, 5).join('\\n')}`);\nif (taskLines.length === 0) {\n  taskLines.push(unscheduled.length > 0 ? `No tasks due in the next 7 days (${unscheduled.length} unscheduled open).` : 'All clear — no open tasks due.');\n}\n\n// Today's Calendar Events\nconst calendarItems = $('Get Outlook Calendar Events').all().map((i) => i.json || {});\nconst calendarOk = calendarItems.some((r) => Array.isArray(r.value));\nconst rawEvents = calendarItems.flatMap((r) => (Array.isArray(r.value) ? r.value : [])).filter((e) => e && e.id);\nconst todayEvents = [];\nfor (const ev of rawEvents) {\n  const startRaw = ev.start?.dateTime || ev.start || '';\n  if (!startRaw) continue;\n  const tz = String(ev.start?.timeZone || 'UTC');\n  const startMs = Date.parse(tz === 'UTC' && !/[Z+-]\\d{2}:?\\d{2}$/.test(startRaw) ? `${startRaw}Z` : startRaw);\n  if (!Number.isFinite(startMs)) continue;\n  const evPkt = new Date(startMs + 5 * 60 * 60 * 1000);\n  const evDate = `${evPkt.getUTCFullYear()}-${pad2(evPkt.getUTCMonth() + 1)}-${pad2(evPkt.getUTCDate())}`;\n  if (evDate === todayIso) {\n    const hm = `${pad2(evPkt.getUTCHours())}:${pad2(evPkt.getUTCMinutes())}`;\n    todayEvents.push(`• \\`${ev.isAllDay ? 'All day' : `${hm} PKT`}\\` — **${ev.subject || 'Event'}**${ev.location?.displayName ? ` *(${ev.location.displayName})*` : ''}`);\n  }\n}\n\n// Today's Reminders\nconst todayReminders = reminders\n  .filter((r) => String(r.due_pkt || '').startsWith(todayIso) || r.recurrence === 'daily')\n  .slice(0, 5)\n  .map((r) => `• ${r.title} *(${r.due_pkt})*`);\n\nconst hasAlerts = overdue.length > 0;\nconst descriptionParts = [`Good morning! Here is your Duet daily brief for **${dateLabel}**.`];\n\nconst baseFields = [\n  { name: '📋 Tasks (Overdue / Today / 7d)', value: taskLines.join('\\n\\n').slice(0, 1020), inline: false },\n  ...(todayEvents.length > 0 ? [{ name: '📅 Today\\'s Calendar (PKT)', value: todayEvents.join('\\n').slice(0, 1020), inline: false }] : calendarOk ? [] : [{ name: '📅 Today\\'s Calendar (PKT)', value: '⚠️ Could not read your Outlook calendar.', inline: false }]),\n  ...(todayReminders.length > 0 ? [{ name: '⏰ Today\\'s Reminders', value: todayReminders.join('\\n').slice(0, 1020), inline: false }] : []),\n];\n\nreturn [{\n  json: {\n    system_prompt: 'You are a crisp personal co-pilot writing the \"Today\\'s Focus\" block of a morning brief. Keep the ENTIRE response under 110 words. Give: 1) **One Thing to Focus On Today** (concrete, tied directly to the user\\'s goals, deadlines, or calendar), and 2) 1 quick proactive tip/reminder. Plain concise markdown only.',\n    user_prompt: [\n      `Date: ${dateLabel}`,\n      `User Goals: ${profile.goals || '(not set yet — suggest running /onboard)'}`,\n      `User Courses: ${profile.courses || '(not set)'}`,\n      `User Topics: ${profile.topics || '(not set)'}`,\n      `Tasks Summary: ${taskLines.join(' | ').slice(0, 800)}`,\n      `Today Calendar: ${todayEvents.join(' | ') || (calendarOk ? 'None' : 'Unavailable')}`\n    ].join('\\n'),\n    expect_json: false,\n    model: 'gemini-4-hydrogen-low',\n    effort: 'low',\n    timeout_sec: 45,\n    _brief: {\n      channel_role: 'assistant',\n      title: `☀️ Morning Briefing — ${dateLabel}`,\n      level: hasAlerts ? 'warning' : 'info',\n      description: descriptionParts.join('\\n\\n'),\n      fields: baseFields\n    }\n  }\n}];"
+      },
+      "id": "wf12-format-briefing",
+      "name": "Prepare Briefing & Focus Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-00-ai-runner",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf12-call-wf0",
+      "name": "Call WF0 (Today's Focus)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        240
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const brief = $('Prepare Briefing & Focus Prompt').first().json._brief;\nconst ai = $input.first().json || {};\nconst focusText = (ai.ok && ai.result) ? String(ai.result).trim().slice(0, 1000) : '';\nconst fields = focusText\n  ? [{ name: '🎯 Today\\'s Focus (Duet)', value: focusText, inline: false }, ...brief.fields]\n  : brief.fields;\n\nreturn [{\n  json: {\n    ...brief,\n    fields,\n    footer: focusText\n      ? 'Automated 08:00 PKT Goal-Aware Briefing • Gemini Hydrogen Low ($0)'\n      : 'Automated 08:00 PKT Briefing • Deterministic Fallback'\n  }\n}];"
+      },
+      "id": "wf12-merge-focus",
+      "name": "Assemble Final Briefing Embed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Briefing)').first().json.bridge_base_url }}/discord/notify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Briefing)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "wf12-post-notify",
+      "name": "POST /discord/notify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 08:00 AM": {
+      "main": [[{ "node": "Config (Briefing)", "type": "main", "index": 0 }]]
+    },
+    "Manual Trigger": {
+      "main": [[{ "node": "Config (Briefing)", "type": "main", "index": 0 }]]
+    },
+    "Webhook (Run Briefing)": {
+      "main": [[{ "node": "Config (Briefing)", "type": "main", "index": 0 }]]
+    },
+    "Config (Briefing)": {
+      "main": [[{ "node": "IF Trigger Auth Valid", "type": "main", "index": 0 }]]
+    },
+    "IF Trigger Auth Valid": {
+      "main": [
+        [{ "node": "GET Duet Context", "type": "main", "index": 0 }],
+        [{ "node": "Reject Unauthorized", "type": "main", "index": 0 }]
+      ]
+    },
+    "GET Duet Context": {
+      "main": [[{ "node": "Get Open Google Tasks", "type": "main", "index": 0 }]]
+    },
+    "Get Open Google Tasks": {
+      "main": [[{ "node": "Get Outlook Calendar Events", "type": "main", "index": 0 }]]
+    },
+    "Get Outlook Calendar Events": {
+      "main": [[{ "node": "Prepare Briefing & Focus Prompt", "type": "main", "index": 0 }]]
+    },
+    "Prepare Briefing & Focus Prompt": {
+      "main": [[{ "node": "Call WF0 (Today's Focus)", "type": "main", "index": 0 }]]
+    },
+    "Call WF0 (Today's Focus)": {
+      "main": [[{ "node": "Assemble Final Briefing Embed", "type": "main", "index": 0 }]]
+    },
+    "Assemble Final Briefing Embed": {
+      "main": [[{ "node": "POST /discord/notify", "type": "main", "index": 0 }]]
+    }
+  }
+}

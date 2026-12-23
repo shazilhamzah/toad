@@ -1,0 +1,650 @@
+{
+  "id": "wf-15-agent-tools",
+  "name": "15 - Agent Tools",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF15: Agent Tools (`wf-15-agent-tools`)\n\n- Called only by the `duet-agent` service: `POST /webhook/agent-tools` with `{ tool, args }` and `X-Bridge-Secret`.\n- One call runs one tool and returns `{ ok, data }` or `{ ok: false, error }`.\n- Nothing here sends or deletes. Limits and approvals are enforced in `duet-agent/agent.js`.",
+        "height": 200,
+        "width": 560,
+        "color": 6
+      },
+      "id": "wf15-note",
+      "name": "Agent Tools Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "agent-tools",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "wf15-webhook",
+      "name": "Webhook (Agent Tools)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "agent-tools"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf15-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf15-config",
+      "name": "Config (Agent Tools)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf15-cond-auth",
+              "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.headers['x-bridge-secret'] || '') }}",
+              "rightValue": "={{ $('Config (Agent Tools)').first().json.bridge_secret }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf15-if-auth",
+      "name": "IF Authorized",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: 'Unauthorized' } }];"
+      },
+      "id": "wf15-reject",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-list_tasks",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "list_tasks",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "list_tasks"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-create_task",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "create_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_task"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-get_calendar",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "get_calendar",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "get_calendar"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-search_uni_email",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "search_uni_email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "search_uni_email"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-read_uni_email",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "read_uni_email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "read_uni_email"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-save_email_draft",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "save_email_draft",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "save_email_draft"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "wf15-switch",
+      "name": "Pick Tool",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "getAll",
+        "task": "@default",
+        "returnAll": true,
+        "additionalFields": {
+          "showCompleted": false
+        }
+      },
+      "id": "wf15-list-tasks",
+      "name": "List Tasks",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        920,
+        -100
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "task": "@default",
+        "title": "={{ $('Webhook (Agent Tools)').first().json.body.args.title }}",
+        "additionalFields": {
+          "dueDate": "={{ $('Webhook (Agent Tools)').first().json.body.args.due_date ? $('Webhook (Agent Tools)').first().json.body.args.due_date + 'T00:00:00.000Z' : '' }}",
+          "notes": "={{ $('Webhook (Agent Tools)').first().json.body.args.notes || '' }}"
+        }
+      },
+      "id": "wf15-create-task",
+      "name": "Create Task",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        920,
+        60
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/calendarView",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "startDateTime",
+              "value": "={{ $('Webhook (Agent Tools)').first().json.body.args.start }}"
+            },
+            {
+              "name": "endDateTime",
+              "value": "={{ $('Webhook (Agent Tools)').first().json.body.args.end }}"
+            },
+            {
+              "name": "$orderby",
+              "value": "start/dateTime"
+            },
+            {
+              "name": "$top",
+              "value": "50"
+            },
+            {
+              "name": "$select",
+              "value": "subject,start,end,isAllDay,location,organizer,bodyPreview"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "outlook.timezone=\"Asia/Karachi\""
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf15-get-calendar",
+      "name": "Get Calendar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        220
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 20,
+        "simple": true,
+        "filters": {
+          "q": "={{ $('Webhook (Agent Tools)').first().json.body.args.query }}"
+        },
+        "options": {}
+      },
+      "id": "wf15-search-uni-email",
+      "name": "Search Uni Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        920,
+        380
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "get",
+        "messageId": "={{ $('Webhook (Agent Tools)').first().json.body.args.id }}",
+        "simple": false,
+        "options": {}
+      },
+      "id": "wf15-read-uni-email",
+      "name": "Read Uni Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        920,
+        540
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "operation": "create",
+        "subject": "={{ $('Webhook (Agent Tools)').first().json.body.args.subject }}",
+        "message": "={{ $('Webhook (Agent Tools)').first().json.body.args.body }}",
+        "options": {
+          "sendTo": "={{ $('Webhook (Agent Tools)').first().json.body.args.to || '' }}"
+        }
+      },
+      "id": "wf15-save-email-draft",
+      "name": "Save Email Draft",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        920,
+        700
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const tool = String($('Webhook (Agent Tools)').first().json.body?.tool || '');\nconst items = $input.all().map((i) => i.json || {});\nconst failed = items.find((j) => j.error);\nif (failed) {\n  const msg = typeof failed.error === 'string' ? failed.error : (failed.error.message || JSON.stringify(failed.error));\n  return [{ json: { ok: false, error: `${tool}: ${String(msg).slice(0, 400)}` } }];\n}\nconst text = (v) => (v && typeof v === 'object' ? String(v.text || v.value?.[0]?.address || '') : String(v || ''));\nlet data;\nif (tool === 'list_tasks') {\n  data = items.filter((t) => t.title).slice(0, 100).map((t) => ({ title: t.title, due: String(t.due || '').slice(0, 10), notes: String(t.notes || '').slice(0, 300) }));\n} else if (tool === 'create_task') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_task: Google returned no task' } }];\n  data = { created: items[0].title };\n} else if (tool === 'get_calendar') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: 'get_calendar: Outlook returned no list' } }];\n  data = items[0].value.map((e) => ({\n    subject: e.subject, start: String(e.start?.dateTime || '').slice(0, 16), end: String(e.end?.dateTime || '').slice(0, 16), all_day: Boolean(e.isAllDay),\n    location: e.location?.displayName || '', organizer: e.organizer?.emailAddress?.name || '', preview: String(e.bodyPreview || '').slice(0, 300)\n  }));\n} else if (tool === 'search_uni_email') {\n  data = items.filter((m) => m.id).map((m) => ({\n    id: m.id, from: text(m.From || m.from), subject: text(m.Subject || m.subject),\n    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString().slice(0, 16) : text(m.Date || m.date), snippet: String(m.snippet || '').slice(0, 300)\n  }));\n} else if (tool === 'read_uni_email') {\n  const m = items[0] || {};\n  if (!m.id) return [{ json: { ok: false, error: 'read_uni_email: email not found' } }];\n  const html = String(m.html || m.textAsHtml || '').replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ').replace(/<br\\s*\\/?>|<\\/(p|div|tr|li|h\\d)>/gi, '\\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\n  const body = String(m.text || '').trim() || html;\n  data = { id: m.id, from: text(m.from), to: text(m.to), date: String(m.date || ''), subject: String(m.subject || ''), body: body.replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'save_email_draft') {\n  if (!items[0]?.id && !items[0]?.message) return [{ json: { ok: false, error: 'save_email_draft: Gmail returned no draft' } }];\n  data = 'Draft saved in the university Gmail. Not sent.';\n} else {\n  return [{ json: { ok: false, error: `Unknown tool: ${tool.slice(0, 40)}` } }];\n}\nreturn [{ json: { ok: true, data } }];"
+      },
+      "id": "wf15-format",
+      "name": "Format Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook (Agent Tools)": {
+      "main": [
+        [
+          {
+            "node": "Config (Agent Tools)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Agent Tools)": {
+      "main": [
+        [
+          {
+            "node": "IF Authorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Authorized": {
+      "main": [
+        [
+          {
+            "node": "Pick Tool",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick Tool": {
+      "main": [
+        [
+          {
+            "node": "List Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Search Uni Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Uni Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Email Draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Tasks": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Task": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Calendar": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Uni Email": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Uni Email": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Email Draft": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000015",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": []
+}

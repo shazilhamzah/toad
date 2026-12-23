@@ -1,0 +1,125 @@
+{
+  "id": "wf-00-ai-runner",
+  "name": "00 - Reusable AI Runner (agy CLI)",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000000",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "reusable"
+    },
+    {
+      "name": "ai-runner"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF0: Reusable AI Runner (`wf-00-ai-runner`)\n\n**Input Contract:**\n- `system_prompt` (string)\n- `user_prompt` (string)\n- `expect_json` (boolean, default `true`)\n- `model` (string, optional — e.g. `gemini-4-hydrogen-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`, `claude-sonnet-5-5-medium`, `claude-opus-5-5-high`)\n- `effort` (string, optional — `none | low | medium | high | xhigh | max`, default `low`)\n- `timeout_sec` (number, optional — 10..600s passed as `--print-timeout`)\n\n**Output Contract:**\n- `{ ok: boolean, result: object | string | null, raw: string, model_used: string, effort_used: string, error?: string }`\n\n### How to swap to n8n Native `Google Gemini Chat Model`\n1. Disable or delete **Prepare Prompt Payload** and **Run agy CLI (Temp File)**.\n2. Add a **Basic LLM Chain** node connected to a **Google Gemini Chat Model** credential node.\n3. Map `$json.system_prompt` (System Message) and `$json.user_prompt` (Prompt) into the chain.\n4. Connect the chain output to **Parse & Validate AI Output** (reading `$json.text` / `$json.output`).",
+        "height": 340,
+        "width": 460,
+        "color": 4
+      },
+      "id": "wf0-sticky-note",
+      "name": "AI Runner Documentation & Swap Guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "wf0-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\nconst systemPrompt = String(input.system_prompt || 'You are a helpful assistant.');\nconst userPrompt = String(input.user_prompt || '');\nconst expectJson = input.expect_json !== false;\n\nconst VALID_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];\nconst rawEffort = String(input.effort || 'low').trim().toLowerCase();\nconst effort = VALID_EFFORTS.includes(rawEffort) ? rawEffort : 'low';\n\nconst rawModel = String(input.model || '').trim();\nconst model = /^[a-zA-Z0-9._-]{1,80}$/.test(rawModel) ? rawModel : '';\n\nconst rawTimeout = Number.parseInt(String(input.timeout_sec ?? '0'), 10);\nconst timeoutSec = Number.isFinite(rawTimeout) && rawTimeout >= 10 && rawTimeout <= 600 ? rawTimeout : 0;\n\nconst combinedPrompt = [\n  '=== SYSTEM INSTRUCTIONS ===',\n  systemPrompt,\n  '',\n  '=== USER INPUT ===',\n  userPrompt\n].join('\\n');\n\nconst promptB64 = Buffer.from(combinedPrompt, 'utf8').toString('base64');\n\nreturn [{\n  json: {\n    prompt_b64: promptB64,\n    expect_json: expectJson,\n    model,\n    effort,\n    timeout_sec: timeoutSec,\n    warm: input.warm === true\n  }\n}];"
+      },
+      "id": "wf0-prepare-prompt",
+      "name": "Prepare Prompt Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=TMP_PROMPT=$(mktemp /tmp/n8n-agy-prompt-XXXXXX.txt)\ntrap 'rm -f \"$TMP_PROMPT\"' EXIT\nprintf '%s' '{{ $json.prompt_b64 }}' | base64 -d > \"$TMP_PROMPT\"\n# Chat: ask the agy that duet-agent keeps started. If it isn't reachable, start one here as usual.\nif [ '{{ $json.warm ? 1 : 0 }}' = 1 ]; then\n  TMP_OUT=$(mktemp /tmp/n8n-agy-out-XXXXXX.json)\n  trap 'rm -f \"$TMP_PROMPT\" \"$TMP_OUT\" \"$TMP_OUT.req\"' EXIT\n  jq -Rs --arg m '{{ $json.model }}' --arg e '{{ $json.effort }}' --argjson t '{{ $json.timeout_sec || 150 }}' '{prompt: ., model: $m, effort: $e, timeout_sec: $t}' \"$TMP_PROMPT\" > \"$TMP_OUT.req\"\n  CODE=$(printf 'X-Bridge-Secret: %s\\n' \"$BRIDGE_SHARED_SECRET\" | curl -s -m '{{ ($json.timeout_sec || 150) + 10 }}' -o \"$TMP_OUT\" -w '%{http_code}' -H @- --data-binary @\"$TMP_OUT.req\" http://127.0.0.1:3457/ask)\n  case \"$CODE\" in\n    200) cat \"$TMP_OUT\"; exit 0 ;;\n    502) jq -r .error \"$TMP_OUT\" >&2; exit 1 ;;\n  esac\nfi\nPROMPT_TEXT=$(cat \"$TMP_PROMPT\")\nset -- -p \"$PROMPT_TEXT\" --output-format json --disable-slash-commands --effort '{{ $json.effort || \"low\" }}'\nif [ -n '{{ $json.model || \"\" }}' ]; then\n  set -- \"$@\" --model '{{ $json.model }}'\nfi\nif [ '{{ $json.timeout_sec || 0 }}' -gt 0 ] 2>/dev/null; then\n  set -- \"$@\" --print-timeout '{{ $json.timeout_sec }}s'\nfi\n/root/.local/bin/agy \"$@\""
+      },
+      "id": "wf0-exec-agy",
+      "name": "Run agy CLI (Temp File)",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        680,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const execOut = $input.first().json || {};\nconst prep = $('Prepare Prompt Payload').first().json || {};\nconst expectJson = prep.expect_json !== false;\nconst modelUsed = String(prep.model || 'default');\nconst effortUsed = String(prep.effort || 'low');\nconst exitCode = typeof execOut.exitCode === 'number' ? execOut.exitCode : 0;\nconst stdout = String(execOut.stdout || '').trim();\nconst stderr = String(execOut.stderr || '').trim();\n\nif (exitCode !== 0 || !stdout) {\n  return [{\n    json: {\n      ok: false,\n      result: null,\n      raw: stdout || stderr,\n      model_used: modelUsed,\n      effort_used: effortUsed,\n      error: stderr || `agy exited with code ${exitCode}`\n    }\n  }];\n}\n\nfunction stripCodeFences(str) {\n  const trimmed = str.trim();\n  const fenceMatch = trimmed.match(/^```(?:json)?\\s*([\\s\\S]*?)\\s*```$/i);\n  return fenceMatch ? fenceMatch[1].trim() : trimmed;\n}\n\nfunction extractFirstJson(str) {\n  const cleaned = stripCodeFences(str);\n  try {\n    return JSON.parse(cleaned);\n  } catch (_) {\n    const firstBrace = cleaned.indexOf('{');\n    const lastBrace = cleaned.lastIndexOf('}');\n    if (firstBrace !== -1 && lastBrace > firstBrace) {\n      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));\n    }\n    const firstBracket = cleaned.indexOf('[');\n    const lastBracket = cleaned.lastIndexOf(']');\n    if (firstBracket !== -1 && lastBracket > firstBracket) {\n      return JSON.parse(cleaned.slice(firstBracket, lastBracket + 1));\n    }\n    throw new Error('No valid JSON object or array found in output');\n  }\n}\n\n// Unwrap agy --output-format json envelope if present\nlet innerText = stdout;\ntry {\n  const envelope = JSON.parse(stdout);\n  if (envelope && typeof envelope === 'object' && !Array.isArray(envelope)) {\n    if (typeof envelope.response === 'string') innerText = envelope.response;\n    else if (typeof envelope.result === 'string') innerText = envelope.result;\n    else if (typeof envelope.text === 'string') innerText = envelope.text;\n    else if (typeof envelope.output === 'string') innerText = envelope.output;\n    else if (!expectJson) innerText = stdout;\n    else {\n      // Already a structured JSON object\n      return [{ json: { ok: true, result: envelope, raw: stdout, model_used: modelUsed, effort_used: effortUsed } }];\n    }\n  }\n} catch (_) {\n  // stdout was plain text or markdown-wrapped JSON\n}\n\nif (!expectJson) {\n  return [{\n    json: {\n      ok: true,\n      result: stripCodeFences(innerText),\n      raw: stdout,\n      model_used: modelUsed,\n      effort_used: effortUsed\n    }\n  }];\n}\n\ntry {\n  const parsed = extractFirstJson(innerText);\n  return [{\n    json: {\n      ok: true,\n      result: parsed,\n      raw: stdout,\n      model_used: modelUsed,\n      effort_used: effortUsed\n    }\n  }];\n} catch (err) {\n  return [{\n    json: {\n      ok: false,\n      result: null,\n      raw: stdout,\n      model_used: modelUsed,\n      effort_used: effortUsed,\n      error: `Failed to parse AI JSON: ${err.message}`\n    }\n  }];\n}"
+      },
+      "id": "wf0-parse-output",
+      "name": "Parse & Validate AI Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        940,
+        240
+      ]
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Prompt Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Prompt Payload": {
+      "main": [
+        [
+          {
+            "node": "Run agy CLI (Temp File)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run agy CLI (Temp File)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate AI Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

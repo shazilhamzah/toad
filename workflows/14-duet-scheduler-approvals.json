@@ -1,0 +1,573 @@
+{
+  "id": "wf-14-duet-scheduler-approvals",
+  "name": "14 - Duet Scheduler, Pre-Meeting Prep & Approval Executor",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000014",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "duet"
+    },
+    {
+      "name": "scheduler"
+    },
+    {
+      "name": "hitl"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF14: Duet Scheduler, Pre-Meeting Prep & Approval Executor (`wf-14-duet-scheduler-approvals`)\n\n3 Clean Branches:\n1. **Every 5 Minutes (Dynamic Reminders & Recurring Skill Jobs):** Polls `GET /assistant/reminders/due` (respecting PKT quiet hours), delivers reminders or triggers recurring skills (`WF11`/`WF13`), and acks/advances recurrence.\n2. **Every 15 Minutes (Pre-Meeting 30-Min Prep):** Checks Outlook Calendar (`CONFIGURE_OUTLOOK_CREDENTIAL`) for events starting in 15–45 mins, deduplicates (`calprep:<id>`), and posts a 1-page prep brief to `#assistant`.\n3. **Webhook `POST /webhook/approval-execute` (`X-Bridge-Secret`):** Code-enforced executor for approved HITL cards (`send_email`, `create_batch_tasks`, `run_backup`) -> calls `POST /discord/approval-done`.",
+        "height": 280,
+        "width": 660,
+        "color": 5
+      },
+      "id": "wf14-sticky-note",
+      "name": "Scheduler & Approval Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        100,
+        -180
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "wf14-rem-trigger",
+      "name": "Every 5 Min (Reminders)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        120,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf14-rem-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf14-rem-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf14-rem-config",
+      "name": "Config (Reminders)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        340,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Reminders)').first().json;\nconst res = await this.helpers.httpRequest({\n  method: 'GET',\n  url: `${cfg.bridge_base_url}/assistant/reminders/due`,\n  headers: { 'X-Bridge-Secret': cfg.bridge_secret },\n  json: true,\n  timeout: 6000\n});\nconst due = Array.isArray(res?.due) ? res.due : [];\nif (due.length === 0) {\n  return [{ json: { ok: true, processed: 0, in_quiet_hours: Boolean(res?.in_quiet_hours) } }];\n}\n\nlet ctx = null;\ntry {\n  ctx = await this.helpers.httpRequest({\n    method: 'GET',\n    url: `${cfg.bridge_base_url}/assistant/context`,\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret },\n    json: true,\n    timeout: 4000\n  });\n} catch (_) {}\n\nconst results = [];\nfor (const rem of due) {\n  try {\n    if (rem.skill_name) {\n      const matchedSkill = Array.isArray(ctx?.skills) ? ctx.skills.find((s) => s.name === rem.skill_name) : null;\n      if (rem.skill_name === 'deep-research') {\n        await this.helpers.httpRequest({\n          method: 'POST',\n          url: 'http://127.0.0.1:5678/webhook/duet-worker',\n          headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n          body: { mode: 'deep_research', channel_id: rem.channel_id, topic: rem.message || rem.title },\n          json: true,\n          timeout: 10000\n        });\n      } else {\n        await this.helpers.httpRequest({\n          method: 'POST',\n          url: 'http://127.0.0.1:5678/webhook/assistant-chat',\n          headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n          body: {\n            channel_id: rem.channel_id,\n            user_message: `[Scheduled Job: ${rem.title}] ${rem.message}`,\n            ...(matchedSkill ? { active_skill: matchedSkill } : {}),\n            history: [],\n            context: ctx || {}\n          },\n          json: true,\n          timeout: 10000\n        });\n      }\n    } else {\n      await this.helpers.httpRequest({\n        method: 'POST',\n        url: `${cfg.bridge_base_url}/discord/notify`,\n        headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n        body: {\n          channel_id: rem.channel_id,\n          channel_role: 'assistant',\n          level: 'info',\n          title: `⏰ Reminder: ${rem.title}`,\n          description: rem.message || rem.title,\n          footer: `Reminder #${rem.id} • ${rem.recurrence !== 'once' ? 'Repeats ' + rem.recurrence : 'One-time'}`\n        },\n        json: true,\n        timeout: 8000\n      });\n    }\n    await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${cfg.bridge_base_url}/assistant/reminders/${rem.id}/ack`,\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: {},\n      json: true,\n      timeout: 5000\n    });\n    results.push({ id: rem.id, ok: true });\n  } catch (err) {\n    results.push({ id: rem.id, ok: false, error: err.message });\n  }\n}\n\nreturn [{ json: { ok: true, processed: results.length, results } }];"
+      },
+      "id": "wf14-process-reminders",
+      "name": "Process Due Reminders & Skills",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        580,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "wf14-cal-trigger",
+      "name": "Every 15 Min (Calendar Prep)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        120,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf14-cal-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf14-cal-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf14-cal-config",
+      "name": "Config (Calendar Prep)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        340,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/me/calendarView",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "startDateTime",
+              "value": "={{ $now.toUTC().toISO() }}"
+            },
+            {
+              "name": "endDateTime",
+              "value": "={{ $now.plus({ minutes: 60 }).toUTC().toISO() }}"
+            },
+            {
+              "name": "$orderby",
+              "value": "start/dateTime"
+            },
+            {
+              "name": "$top",
+              "value": "50"
+            },
+            {
+              "name": "$select",
+              "value": "id,subject,start,end,isAllDay,location,organizer,bodyPreview"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "outlook.timezone=\"UTC\""
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "wf14-outlook-events",
+      "name": "Fetch Outlook Calendar Events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        580,
+        400
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Calendar Prep)').first().json;\nconst responses = $input.all().map((i) => i.json || {});\nif (!responses.some((r) => Array.isArray(r.value))) {\n  throw new Error(`Outlook calendar read failed: ${JSON.stringify(responses[0]?.error || responses[0] || {}).slice(0, 300)}`);\n}\nconst items = responses.flatMap((r) => (Array.isArray(r.value) ? r.value : [])).filter((e) => e && e.id && !e.isAllDay);\nif (items.length === 0) return [];\n\nconst nowMs = Date.now();\nconst minAheadMs = 15 * 60 * 1000;\nconst maxAheadMs = 45 * 60 * 1000;\n\n// Respect quiet hours\nlet ctx = {};\ntry {\n  ctx = await this.helpers.httpRequest({\n    method: 'GET',\n    url: `${cfg.bridge_base_url}/assistant/context`,\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret },\n    json: true,\n    timeout: 4000\n  });\n} catch (_) {}\nif (ctx.in_quiet_hours) return [];\n\nconst toPrep = [];\nfor (const ev of items) {\n  const startRaw = ev.start?.dateTime || ev.start || '';\n  if (!startRaw) continue;\n  const tz = String(ev.start?.timeZone || 'UTC');\n  const startMs = Date.parse(tz === 'UTC' && !/[Z+-]\\d{2}:?\\d{2}$/.test(startRaw) ? `${startRaw}Z` : startRaw);\n  if (!Number.isFinite(startMs)) continue;\n  const diff = startMs - nowMs;\n  if (diff < minAheadMs || diff > maxAheadMs) continue;\n\n  const dedupKey = `calprep:${ev.id}`;\n  try {\n    const seenRes = await this.helpers.httpRequest({\n      method: 'GET',\n      url: `${cfg.bridge_base_url}/emails/${encodeURIComponent(dedupKey)}`,\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret },\n      json: true,\n      timeout: 4000\n    });\n    if (seenRes?.seen) continue;\n  } catch (_) {}\n\n  toPrep.push({\n    json: {\n      dedup_key: dedupKey,\n      subject: String(ev.subject || 'Upcoming Event'),\n      start_iso: new Date(startMs).toISOString(),\n      location: String(ev.location?.displayName || ''),\n      organizer: String(ev.organizer?.emailAddress?.name || ev.organizer?.emailAddress?.address || ''),\n      body_preview: String(ev.bodyPreview || '').slice(0, 1200),\n      profile: ctx.profile || {},\n      system_prompt: 'You are a crisp executive prep assistant. Produce a short, high-signal pre-meeting brief (max 120 words) with: 1) What this session is about, 2) Key prep point, 3) 3 smart questions or talking points. Return plain markdown text.',\n      user_prompt: `Event: ${ev.subject || 'Event'}\\nStarts in ~30 min\\nLocation: ${ev.location?.displayName || 'N/A'}\\nOrganizer: ${ev.organizer?.emailAddress?.name || 'N/A'}\\nNotes: ${String(ev.bodyPreview || '').slice(0, 1200)}\\nUser Profile: ${JSON.stringify(ctx.profile || {}).slice(0, 800)}`,\n      expect_json: false,\n      model: 'gemini-4-hydrogen-low',\n      effort: 'low',\n      timeout_sec: 45\n    }\n  });\n}\n\nreturn toPrep.slice(0, 2);"
+      },
+      "id": "wf14-filter-upcoming",
+      "name": "Filter Events Starting in 15-45m",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-00-ai-runner",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf14-prep-wf0",
+      "name": "Call WF0 (Meeting Prep Brief)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1060,
+        400
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Calendar Prep)').first().json;\nconst ev = $('Filter Events Starting in 15-45m').item.json;\nconst ai = $input.item.json || {};\nconst brief = (ai.ok && ai.result) ? String(ai.result).slice(0, 2000) : (ev.body_preview || 'Event starts in ~30 minutes.');\n\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: `${cfg.bridge_base_url}/discord/notify`,\n  headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n  body: {\n    channel_role: 'assistant',\n    level: 'info',\n    title: `📅 30-Min Prep Brief — ${ev.subject}`,\n    description: brief,\n    fields: [\n      ...(ev.location ? [{ name: 'Location', value: ev.location, inline: true }] : []),\n      ...(ev.organizer ? [{ name: 'Organizer', value: ev.organizer, inline: true }] : [])\n    ],\n    footer: 'Proactive Pre-Event Prep • Duet Co-Pilot'\n  },\n  json: true\n});\n\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: `${cfg.bridge_base_url}/emails/${encodeURIComponent(ev.dedup_key)}/mark`,\n  headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n  body: { status: 'processed' },\n  json: true\n});\n\nreturn [{ json: { ok: true, prepped: ev.subject } }];"
+      },
+      "id": "wf14-post-prep",
+      "name": "Post Prep Brief & Mark Seen",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "approval-execute",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "wf14-apr-webhook",
+      "name": "Webhook (Approval Execute)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        120,
+        700
+      ],
+      "webhookId": "approval-execute"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf14-apr-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf14-apr-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf14-apr-config",
+      "name": "Config (Approval)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        340,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf14-apr-cond-auth",
+              "leftValue": "={{ String($('Webhook (Approval Execute)').first().json.headers['x-bridge-secret'] || '') }}",
+              "rightValue": "={{ $('Config (Approval)').first().json.bridge_secret }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf14-apr-if-auth",
+      "name": "IF Approval Secret Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        560,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf14-apr-send",
+              "leftValue": "={{ String($('Webhook (Approval Execute)').first().json.body.action_type || '') }}",
+              "rightValue": "send_email",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf14-if-send-email",
+      "name": "IF send_email",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        660
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Webhook (Approval Execute)').first().json.body.payload.to || '' }}",
+        "subject": "={{ $('Webhook (Approval Execute)').first().json.body.payload.subject || '(No Subject)' }}",
+        "emailType": "text",
+        "message": "={{ $('Webhook (Approval Execute)').first().json.body.payload.body || '' }}",
+        "options": {}
+      },
+      "id": "wf14-gmail-send",
+      "name": "Send Approved Email (Gmail)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1060,
+        560
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Approval)').first().json.bridge_base_url }}/discord/approval-done",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Approval)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  approval_id: $('Webhook (Approval Execute)').first().json.body.approval_id,\n  ok: !$json.error,\n  detail: $json.error ? `Gmail send failed: ${$json.error.message || $json.error}` : `✉️ Email sent to ${$('Webhook (Approval Execute)').first().json.body.payload.to}`\n}) }}",
+        "options": {}
+      },
+      "id": "wf14-apr-done-email",
+      "name": "Notify Approval Done (Email)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf14-apr-batch",
+              "leftValue": "={{ String($('Webhook (Approval Execute)').first().json.body.action_type || '') }}",
+              "rightValue": "create_batch_tasks",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf14-if-batch-tasks",
+      "name": "IF create_batch_tasks",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1060,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $('Webhook (Approval Execute)').first().json.body || {};\nconst tasks = Array.isArray(body.payload?.tasks) ? body.payload.tasks : [];\nreturn tasks.slice(0, 25).map((t) => ({\n  json: {\n    title: String(t.title || 'Untitled Task'),\n    due_date: /^\\d{4}-\\d{2}-\\d{2}$/.test(String(t.due_date || '')) ? `${t.due_date}T23:59:00.000Z` : '',\n    notes: String(t.notes || '')\n  }\n}));"
+      },
+      "id": "wf14-expand-tasks",
+      "name": "Expand Batch Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "task": "@default",
+        "title": "={{ $json.title }}",
+        "additionalFields": {
+          "dueDate": "={{ $json.due_date }}",
+          "notes": "={{ $json.notes }}"
+        }
+      },
+      "id": "wf14-create-each-task",
+      "name": "Create Each Google Task",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        1520,
+        700
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Approval)').first().json;\nconst body = $('Webhook (Approval Execute)').first().json.body || {};\nconst items = $input.all().map((i) => i.json || {});\nconst okCount = items.filter((x) => !x.error && (x.id || x.title)).length;\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: `${cfg.bridge_base_url}/discord/approval-done`,\n  headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n  body: {\n    approval_id: body.approval_id,\n    ok: okCount > 0,\n    detail: `✅ Added ${okCount}/${items.length} tasks to your Google Tasks (@default).`\n  },\n  json: true\n});\nreturn [{ json: { ok: true, created: okCount } }];"
+      },
+      "id": "wf14-apr-done-batch",
+      "name": "Notify Approval Done (Batch Tasks)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Config (Approval)').first().json;\nconst body = $('Webhook (Approval Execute)').first().json.body || {};\nconst act = String(body.action_type || '');\nlet ok = false;\nlet detail = `Unsupported approved action_type: ${act}`;\nif (act === 'run_backup') {\n  try {\n    await this.helpers.httpRequest({\n      method: 'POST',\n      url: 'http://127.0.0.1:5678/webhook/run-backup',\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: { source: 'approval_gate' },\n      json: true\n    });\n    ok = true;\n    detail = '🔐 Encrypted backup triggered (check #homelab-ops).';\n  } catch (err) {\n    detail = `Backup trigger failed: ${err.message}`;\n  }\n}\nawait this.helpers.httpRequest({\n  method: 'POST',\n  url: `${cfg.bridge_base_url}/discord/approval-done`,\n  headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n  body: { approval_id: body.approval_id, ok, detail },\n  json: true\n});\nreturn [{ json: { ok, detail } }];"
+      },
+      "id": "wf14-apr-other",
+      "name": "Handle Other Approved Actions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        880
+      ]
+    }
+  ],
+  "connections": {
+    "Every 5 Min (Reminders)": {
+      "main": [[{ "node": "Config (Reminders)", "type": "main", "index": 0 }]]
+    },
+    "Config (Reminders)": {
+      "main": [[{ "node": "Process Due Reminders & Skills", "type": "main", "index": 0 }]]
+    },
+    "Every 15 Min (Calendar Prep)": {
+      "main": [[{ "node": "Config (Calendar Prep)", "type": "main", "index": 0 }]]
+    },
+    "Config (Calendar Prep)": {
+      "main": [[{ "node": "Fetch Outlook Calendar Events", "type": "main", "index": 0 }]]
+    },
+    "Fetch Outlook Calendar Events": {
+      "main": [[{ "node": "Filter Events Starting in 15-45m", "type": "main", "index": 0 }]]
+    },
+    "Filter Events Starting in 15-45m": {
+      "main": [[{ "node": "Call WF0 (Meeting Prep Brief)", "type": "main", "index": 0 }]]
+    },
+    "Call WF0 (Meeting Prep Brief)": {
+      "main": [[{ "node": "Post Prep Brief & Mark Seen", "type": "main", "index": 0 }]]
+    },
+    "Webhook (Approval Execute)": {
+      "main": [[{ "node": "Config (Approval)", "type": "main", "index": 0 }]]
+    },
+    "Config (Approval)": {
+      "main": [[{ "node": "IF Approval Secret Valid", "type": "main", "index": 0 }]]
+    },
+    "IF Approval Secret Valid": {
+      "main": [
+        [{ "node": "IF send_email", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "IF send_email": {
+      "main": [
+        [{ "node": "Send Approved Email (Gmail)", "type": "main", "index": 0 }],
+        [{ "node": "IF create_batch_tasks", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send Approved Email (Gmail)": {
+      "main": [[{ "node": "Notify Approval Done (Email)", "type": "main", "index": 0 }]]
+    },
+    "IF create_batch_tasks": {
+      "main": [
+        [{ "node": "Expand Batch Tasks", "type": "main", "index": 0 }],
+        [{ "node": "Handle Other Approved Actions", "type": "main", "index": 0 }]
+      ]
+    },
+    "Expand Batch Tasks": {
+      "main": [[{ "node": "Create Each Google Task", "type": "main", "index": 0 }]]
+    },
+    "Create Each Google Task": {
+      "main": [[{ "node": "Notify Approval Done (Batch Tasks)", "type": "main", "index": 0 }]]
+    }
+  }
+}

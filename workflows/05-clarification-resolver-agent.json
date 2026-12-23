@@ -1,0 +1,481 @@
+{
+  "id": "wf-05-clarification-resolver",
+  "name": "05 - Clarification Resolver Agent",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000025",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "hitl"
+    },
+    {
+      "name": "discord"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF5: Human-in-the-Loop Clarification Resolver (`wf-05-clarification-resolver`)\n\n- Webhook `POST /webhook/discord-reply` (`responseMode: onReceived`).\n- Validates `X-Bridge-Secret`.\n- **Fast UI Path** (`structured_override` from Discord Buttons/Dropdowns/Modal): skips AI completely (<1s, zero tokens) -> **WF3 (`Budget` sheet)** -> confirms green ✅ on Discord.\n- **Text Reply Fallback**: if `skip/ignore` -> marks ignored; else invokes **WF0 (`agy` CLI)** to merge text reply -> **WF3** -> confirms ✅.",
+        "height": 260,
+        "width": 560,
+        "color": 4
+      },
+      "id": "wf5-sticky-note",
+      "name": "Resolver Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        -150
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "discord-reply",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "wf5-webhook",
+      "name": "Webhook (Discord Reply)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        160,
+        240
+      ],
+      "webhookId": "discord-reply"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf5-cfg-url",
+              "name": "bridge_base_url",
+              "value": "http://127.0.0.1:3456",
+              "type": "string"
+            },
+            {
+              "id": "wf5-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf5-config",
+      "name": "Config (Bridge URL & Secret)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        380,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-secret-match",
+              "leftValue": "={{ String($('Webhook (Discord Reply)').first().json.headers['x-bridge-secret'] || '') }}",
+              "rightValue": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf5-if-auth",
+      "name": "IF X-Bridge-Secret Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        600,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: false, error: 'Unauthorized: invalid X-Bridge-Secret' } }];"
+      },
+      "id": "wf5-unauthorized",
+      "name": "Reject Unauthorized",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-has-structured",
+              "leftValue": "={{ Boolean($('Webhook (Discord Reply)').first().json.body.structured_override && typeof $('Webhook (Discord Reply)').first().json.body.structured_override === 'object') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf5-if-ui-submit",
+      "name": "IF Discord UI Submit",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        840,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $('Webhook (Discord Reply)').first().json.body || {};\nconst s = body.structured_override || {};\nreturn [{ json: {\n  ...s,\n  message_id: String(s.message_id || body.message_id || ''),\n  discord_message_id: String(s.discord_message_id || body.discord_message_id || '')\n} }];"
+      },
+      "id": "wf5-ui-passthrough",
+      "name": "Pass Structured UI Entry",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-skip-reply",
+              "leftValue": "={{ /^(skip|ignore|cancel|discard)$/i.test(String($('Webhook (Discord Reply)').first().json.body.user_reply || '').trim()) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf5-if-ignore",
+      "name": "IF user_reply is skip/ignore",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/discord/resolve",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  message_id: $('Webhook (Discord Reply)').first().json.body.pending_record?.message_id || $('Webhook (Discord Reply)').first().json.body.message_id,\n  discord_message_id: $('Webhook (Discord Reply)').first().json.body.discord_message_id || $('Webhook (Discord Reply)').first().json.body.pending_record?.discord_message_id,\n  status: 'ignored',\n  summary: 'Skipped — not added to Budget sheet.'\n}) }}",
+        "options": {}
+      },
+      "id": "wf5-resolve-ignored",
+      "name": "POST /discord/resolve (Ignored)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1360,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $('Webhook (Discord Reply)').first().json.body || {};\nconst pending = body.pending_record || {};\nlet extracted = pending.extracted_json || pending.extracted || body.extracted_json || {};\nif (typeof extracted === 'string') {\n  try { extracted = JSON.parse(extracted); } catch { extracted = {}; }\n}\nconst userReply = String(body.user_reply || '').trim();\nconst messageId = String(pending.message_id || pending.email_message_id || body.message_id || extracted.message_id || '');\nconst discordMessageId = String(body.discord_message_id || pending.discord_message_id || '');\n\nconst systemPrompt = [\n  'You are resolving a pending transaction clarification using the user\\'s Discord reply for their PKR Budget spreadsheet.',\n  'Return ONLY a single valid JSON object (no markdown, no explanation) with:',\n  '{',\n  '  \"entry_type\": \"expense | transfer | lending\",',\n  '  \"date\": \"YYYY-MM-DD\",',\n  '  \"sender\": \"string\",',\n  '  \"category\": \"EXACTLY one of: Food & Groceries | Dining Out & Snacks | Commute & Transport | Phone & Subscriptions | Personal Care & Grooming | Shopping & Gear | Entertainment & Hobbies | Bills & Family | Donation | Medical | Tax | Other / Misc\",',\n  '  \"account\": \"EXACTLY one of: Savings / Investment | Current Account | Online Wallets | Cash\",',\n  '  \"from_account\": \"only if entry_type=transfer, else empty string\",',\n  '  \"to_account\": \"only if entry_type=transfer, else empty string\",',\n  '  \"person\": \"only if entry_type=lending, else empty string\",',\n  '  \"lending_type\": \"only if entry_type=lending: Borrowed | Repaid (I Paid Back) | Lent | Received Back, else empty string\",',\n  '  \"amount_pkr\": number (pure PKR number),',\n  '  \"item\": \"short Item / Description for the Budget sheet\",',\n  '  \"summary\": \"concise 1-sentence confirmation summary\",',\n  '  \"notes\": \"user clarification context\",',\n  '  \"message_id\": \"exact message_id\"',\n  '}'\n].join('\\n');\n\nconst userPrompt = [\n  'Original Extracted JSON:',\n  JSON.stringify(extracted, null, 2),\n  '',\n  `User Discord Reply: ${userReply}`\n].join('\\n');\n\nreturn [{\n  json: {\n    system_prompt: systemPrompt,\n    user_prompt: userPrompt,\n    expect_json: true,\n    _context: {\n      extracted,\n      user_reply: userReply,\n      message_id: messageId,\n      discord_message_id: discordMessageId\n    }\n  }\n}];"
+      },
+      "id": "wf5-build-merge-prompt",
+      "name": "Build Merge Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-00-ai-runner",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf5-call-wf0",
+      "name": "Call WF0 (AI Merge)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1580,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiOut = $input.first().json || {};\nconst ctx = $('Build Merge Prompt').first().json._context || {};\nconst orig = ctx.extracted || {};\n\nif (!aiOut.ok || !aiOut.result || typeof aiOut.result !== 'object') {\n  throw new Error(`WF0 AI merge failed: ${aiOut.error || 'empty result'}`);\n}\n\nconst VALID_CATEGORIES = [\n  'Food & Groceries',\n  'Dining Out & Snacks',\n  'Commute & Transport',\n  'Phone & Subscriptions',\n  'Personal Care & Grooming',\n  'Shopping & Gear',\n  'Entertainment & Hobbies',\n  'Bills & Family',\n  'Donation',\n  'Medical',\n  'Tax',\n  'Other / Misc'\n];\nconst VALID_ACCOUNTS = ['Savings / Investment', 'Current Account', 'Online Wallets', 'Cash'];\nconst VALID_LENDING = ['Borrowed', 'Repaid (I Paid Back)', 'Lent', 'Received Back'];\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\n\nfunction matchList(val, list, fallback) {\n  const s = String(val || '').trim().toLowerCase();\n  const found = list.find((item) => item.toLowerCase() === s);\n  return found || fallback;\n}\n\nconst r = aiOut.result;\nconst isoDate = String(r.date || orig.date || new Date().toISOString().slice(0, 10)).slice(0, 10);\nconst dParts = isoDate.split('-').map(Number);\nconst dObj = (dParts.length === 3 && dParts[0] && dParts[1] && dParts[2]) ? new Date(Date.UTC(dParts[0], dParts[1] - 1, dParts[2])) : new Date();\nconst monthTab = String(orig.month_tab || `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCFullYear()}`);\nconst dateDisplay = `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCDate()}, ${dObj.getUTCFullYear()}`;\n\nconst entryTypeRaw = String(r.entry_type || orig.entry_type || 'expense').toLowerCase();\nconst entryType = ['expense', 'transfer', 'lending'].includes(entryTypeRaw) ? entryTypeRaw : 'expense';\n\nlet amountPkr = Number(r.amount_pkr ?? orig.amount_pkr);\nif (!Number.isFinite(amountPkr) || amountPkr <= 0) {\n  const m = String(r.amount || orig.amount || '').replace(/,/g, '').match(/\\d+(?:\\.\\d+)?/);\n  amountPkr = m ? Number(m[0]) : 0;\n}\n\nconst account = matchList(r.account || orig.account, VALID_ACCOUNTS, 'Current Account');\nconst category = matchList(r.category || orig.category, VALID_CATEGORIES, 'Other / Misc');\n\nreturn [{\n  json: {\n    entry_type: entryType,\n    date: isoDate,\n    date_display: dateDisplay,\n    month_tab: monthTab,\n    sender: String(r.sender || orig.sender || ''),\n    category,\n    account,\n    from_account: entryType === 'transfer' ? matchList(r.from_account || account, VALID_ACCOUNTS, account) : '',\n    to_account: entryType === 'transfer' ? matchList(r.to_account, VALID_ACCOUNTS, 'Online Wallets') : '',\n    person: entryType === 'lending' ? String(r.person || orig.person || orig.sender || 'Unknown') : '',\n    lending_type: entryType === 'lending' ? matchList(r.lending_type, VALID_LENDING, 'Lent') : '',\n    amount_pkr: amountPkr,\n    amount: amountPkr > 0 ? `${amountPkr.toLocaleString('en-US')} PKR` : String(orig.amount || ''),\n    item: String(r.item || orig.item || ctx.user_reply),\n    summary: String(r.summary || `${entryType === 'lending' ? r.lending_type + ' (' + r.person + ')' : category} — ${amountPkr} PKR (${ctx.user_reply})`),\n    action_required: false,\n    priority: 'low',\n    needs_clarification: false,\n    clarification_question: '',\n    notes: String(r.notes || `Clarified via Discord: ${ctx.user_reply}`),\n    message_id: ctx.message_id || String(r.message_id || orig.message_id || ''),\n    discord_message_id: ctx.discord_message_id || ''\n  }\n}];"
+      },
+      "id": "wf5-normalize-merged",
+      "name": "Normalize Finalized JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "wf5-final-entry",
+      "name": "Final Entry Ready",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2040,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-03-sheets-writer",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf5-call-wf3",
+      "name": "Call WF3 (Sheets Writer & Cleanup)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2260,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/discord/resolve",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  message_id: $('Final Entry Ready').first().json.message_id,\n  discord_message_id: $('Final Entry Ready').first().json.discord_message_id,\n  status: 'resolved',\n  summary: $('Final Entry Ready').first().json.summary,\n  finalized_json: $('Final Entry Ready').first().json\n}) }}",
+        "options": {}
+      },
+      "id": "wf5-resolve-success",
+      "name": "POST /discord/resolve (Resolved)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2500,
+        180
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook (Discord Reply)": {
+      "main": [
+        [
+          {
+            "node": "Config (Bridge URL & Secret)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Bridge URL & Secret)": {
+      "main": [
+        [
+          {
+            "node": "IF X-Bridge-Secret Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF X-Bridge-Secret Valid": {
+      "main": [
+        [
+          {
+            "node": "IF Discord UI Submit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Discord UI Submit": {
+      "main": [
+        [
+          {
+            "node": "Pass Structured UI Entry",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF user_reply is skip/ignore",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pass Structured UI Entry": {
+      "main": [
+        [
+          {
+            "node": "Final Entry Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF user_reply is skip/ignore": {
+      "main": [
+        [
+          {
+            "node": "POST /discord/resolve (Ignored)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Merge Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Merge Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call WF0 (AI Merge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF0 (AI Merge)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Finalized JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Finalized JSON": {
+      "main": [
+        [
+          {
+            "node": "Final Entry Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Final Entry Ready": {
+      "main": [
+        [
+          {
+            "node": "Call WF3 (Sheets Writer & Cleanup)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF3 (Sheets Writer & Cleanup)": {
+      "main": [
+        [
+          {
+            "node": "POST /discord/resolve (Resolved)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

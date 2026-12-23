@@ -1,0 +1,130 @@
+{
+  "id": "wf-02-data-extraction",
+  "name": "02 - Data Extraction & Clarity Agent",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000012",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": [
+    {
+      "name": "subworkflow"
+    },
+    {
+      "name": "extraction"
+    }
+  ],
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF2: Data Extraction & Clarity Agent (`wf-02-data-extraction`)\n\n- Accepts `{ message_id, subject, sender, received_date, body }`.\n- Extracts structured transactions mapped directly to the user's **Budget** spreadsheet (`Lists` accounts, 12 expense categories, and 4 lending types).\n- Decides `needs_clarification`: `false` for clear merchant/subscription charges (e.g. Spotify); `true` for P2P transfers to a person or unclear debits.",
+        "height": 220,
+        "width": 500,
+        "color": 6
+      },
+      "id": "wf2-sticky-note",
+      "name": "Data Extraction Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "wf2-trigger",
+      "name": "Execute Workflow Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json || {};\nconst messageId = String(input.message_id || '');\nconst subject = String(input.subject || '');\nconst sender = String(input.sender || '');\nconst receivedDate = String(input.received_date || '');\nconst rawBody = String(input.body || '');\n\nconst cleanBody = rawBody\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n  .replace(/<[^>]+>/g, ' ')\n  .replace(/\\s+/g, ' ')\n  .trim()\n  .slice(0, 6000);\n\nconst systemPrompt = [\n  'You are an automated email triage and personal-finance extraction agent for a PKR Budget tracker.',\n  'Return ONLY a single valid JSON object (no markdown, no explanation) matching this exact schema:',\n  '{',\n  '  \"entry_type\": \"expense | transfer | lending | non_financial | spam\",',\n  '  \"date\": \"YYYY-MM-DD\",',\n  '  \"sender\": \"string (merchant, bank, or person)\",',\n  '  \"category\": \"EXACTLY one of: Food & Groceries | Dining Out & Snacks | Commute & Transport | Phone & Subscriptions | Personal Care & Grooming | Shopping & Gear | Entertainment & Hobbies | Bills & Family | Donation | Medical | Tax | Other / Misc | spam | non_financial\",',\n  '  \"account\": \"EXACTLY one of: Savings / Investment | Current Account | Online Wallets | Cash\",',\n  '  \"from_account\": \"only for entry_type=transfer, else empty string\",',\n  '  \"to_account\": \"only for entry_type=transfer, else empty string\",',\n  '  \"person\": \"only for entry_type=lending, else empty string\",',\n  '  \"lending_type\": \"only for entry_type=lending: Borrowed | Repaid (I Paid Back) | Lent | Received Back, else empty string\",',\n  '  \"amount_pkr\": number (pure number in PKR, e.g. 293 or 5000; 0 if non-financial),',\n  '  \"amount\": \"display string e.g. \\\"293 PKR\\\" or \\\"\\\" if none\",',\n  '  \"item\": \"short Item / Description for the Budget sheet (e.g. Spotify, Easyload, Dinner split)\",',\n  '  \"summary\": \"concise 1-sentence summary\",',\n  '  \"action_required\": boolean,',\n  '  \"priority\": \"low | medium | high\",',\n  '  \"needs_clarification\": boolean,',\n  '  \"clarification_question\": \"string (required if needs_clarification is true, else \\\"\\\")\",',\n  '  \"notes\": \"string (extra context or \\\"\\\")\",',\n  '  \"message_id\": \"exact message_id from input\"',\n  '}',\n  '',\n  'ACCOUNT MAPPING HINTS:',\n  '- SadaPay, NayaPay, Easypaisa, JazzCash, online wallet cards -> \"Online Wallets\"',\n  '- Meezan Bank, Mashreq, HBL, UBL, Alfalah, bank current/debit accounts -> \"Current Account\"',\n  '- Mutual funds, Meezan investment, savings accounts -> \"Savings / Investment\"',\n  '',\n  'CLARITY RULES (CRITICAL):',\n  '- Set needs_clarification = false for clear merchant/subscription charges (Spotify, Netflix, Easyload, Data Package -> Phone & Subscriptions; bank/IBFT tax -> Tax; pharmacy -> Medical; clear grocery/utility/ride receipts) AND for non_financial or spam emails.',\n  '- Set needs_clarification = true whenever the user sent/transferred money to an individual person (IBFT, Raast, bank transfer, P2P wallet transfer) OR the bank debit has no clear purpose/merchant so it is unclear whether it is an expense (and which category), a transfer to their own account, or lending/repaying a friend.',\n  '- When needs_clarification = true, write a short specific clarification_question naming the amount, recipient/bank, and asking what it was for (expense category, lent/repaid to someone, or own-account transfer).',\n  '- Set entry_type = \"spam\" and category = \"spam\" for promotional marketing, newsletters, or junk.'\n].join('\\n');\n\nconst userPrompt = [\n  `message_id: ${messageId}`,\n  `received_date: ${receivedDate}`,\n  `sender: ${sender}`,\n  `subject: ${subject}`,\n  `body: ${cleanBody}`\n].join('\\n');\n\nreturn [{\n  json: {\n    system_prompt: systemPrompt,\n    user_prompt: userPrompt,\n    expect_json: true,\n    _orig: {\n      message_id: messageId,\n      sender,\n      received_date: receivedDate,\n      subject\n    }\n  }\n}];"
+      },
+      "id": "wf2-build-prompt",
+      "name": "Build Extraction Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "wf-00-ai-runner",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "id": "wf2-call-wf0",
+      "name": "Call WF0 (AI Runner)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        680,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const aiOut = $input.first().json || {};\nconst orig = $('Build Extraction Prompt').first().json._orig || {};\n\nif (!aiOut.ok || !aiOut.result || typeof aiOut.result !== 'object') {\n  throw new Error(`WF0 AI extraction failed: ${aiOut.error || 'empty result'}`);\n}\n\nconst VALID_CATEGORIES = [\n  'Food & Groceries',\n  'Dining Out & Snacks',\n  'Commute & Transport',\n  'Phone & Subscriptions',\n  'Personal Care & Grooming',\n  'Shopping & Gear',\n  'Entertainment & Hobbies',\n  'Bills & Family',\n  'Donation',\n  'Medical',\n  'Tax',\n  'Other / Misc'\n];\nconst VALID_ACCOUNTS = ['Savings / Investment', 'Current Account', 'Online Wallets', 'Cash'];\nconst VALID_LENDING = ['Borrowed', 'Repaid (I Paid Back)', 'Lent', 'Received Back'];\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\n\nfunction matchList(val, list, fallback) {\n  const s = String(val || '').trim().toLowerCase();\n  const found = list.find((item) => item.toLowerCase() === s);\n  return found || fallback;\n}\n\nconst r = aiOut.result;\nconst isoDate = String(r.date || (orig.received_date ? String(orig.received_date).slice(0, 10) : new Date().toISOString().slice(0, 10))).slice(0, 10);\nconst dParts = isoDate.split('-').map(Number);\nconst dObj = (dParts.length === 3 && dParts[0] && dParts[1] && dParts[2]) ? new Date(Date.UTC(dParts[0], dParts[1] - 1, dParts[2])) : new Date();\nconst monthTab = `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCFullYear()}`;\nconst dateDisplay = `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCDate()}, ${dObj.getUTCFullYear()}`;\n\nconst entryTypeRaw = String(r.entry_type || 'expense').toLowerCase();\nconst entryType = ['expense', 'transfer', 'lending', 'non_financial', 'spam'].includes(entryTypeRaw) ? entryTypeRaw : 'expense';\n\nlet amountPkr = Number(r.amount_pkr);\nif (!Number.isFinite(amountPkr)) {\n  const numMatch = String(r.amount || '').replace(/,/g, '').match(/\\d+(?:\\.\\d+)?/);\n  amountPkr = numMatch ? Number(numMatch[0]) : 0;\n}\n\nconst category = entryType === 'spam'\n  ? 'spam'\n  : entryType === 'non_financial'\n    ? 'non_financial'\n    : matchList(r.category, VALID_CATEGORIES, 'Other / Misc');\n\nconst account = matchList(r.account, VALID_ACCOUNTS, 'Current Account');\nconst priorityRaw = String(r.priority || 'low').toLowerCase();\nconst priority = ['low', 'medium', 'high'].includes(priorityRaw) ? priorityRaw : 'low';\nconst needsClarification = Boolean(r.needs_clarification) && entryType !== 'spam' && entryType !== 'non_financial';\n\nreturn [{\n  json: {\n    entry_type: entryType,\n    date: isoDate,\n    date_display: dateDisplay,\n    month_tab: monthTab,\n    sender: String(r.sender || orig.sender || ''),\n    category,\n    account,\n    from_account: r.from_account ? matchList(r.from_account, VALID_ACCOUNTS, account) : '',\n    to_account: r.to_account ? matchList(r.to_account, VALID_ACCOUNTS, 'Online Wallets') : '',\n    person: String(r.person || ''),\n    lending_type: r.lending_type ? matchList(r.lending_type, VALID_LENDING, 'Lent') : '',\n    amount_pkr: amountPkr,\n    amount: amountPkr > 0 ? `${amountPkr.toLocaleString('en-US')} PKR` : String(r.amount || ''),\n    item: String(r.item || r.summary || orig.subject || ''),\n    summary: String(r.summary || r.item || orig.subject || ''),\n    action_required: Boolean(r.action_required),\n    priority,\n    needs_clarification: needsClarification,\n    clarification_question: needsClarification ? String(r.clarification_question || 'What was this transaction for? (Reply with expense details, lent/repaid person, transfer account, or skip)') : '',\n    notes: String(r.notes || ''),\n    message_id: orig.message_id || String(r.message_id || '')\n  }\n}];"
+      },
+      "id": "wf2-validate-json",
+      "name": "Validate & Normalize Extracted JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        940,
+        220
+      ]
+    }
+  ],
+  "connections": {
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Extraction Prompt": {
+      "main": [
+        [
+          {
+            "node": "Call WF0 (AI Runner)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call WF0 (AI Runner)": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize Extracted JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
