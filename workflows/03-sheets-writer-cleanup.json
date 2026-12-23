@@ -194,7 +194,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"status\": \"processed\"\n}",
+        "jsonBody": "={\n  \"status\": \"processed\",\n  \"metadata\": { \"type\": \"{{ $('Build Budget Sheet Payload').first().json.entry_type.replace(/[^a-z_]/g, '') }}\" }\n}",
         "options": {}
       },
       "id": "wf3-mark-processed",

@@ -250,6 +250,270 @@
               },
               "renameOutput": true,
               "outputKey": "save_email_draft"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-list_outlook_mail",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "list_outlook_mail",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "list_outlook_mail"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-search_outlook_email",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "search_outlook_email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "search_outlook_email"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-read_outlook_email",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "read_outlook_email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "read_outlook_email"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-save_outlook_draft",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "save_outlook_draft",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "save_outlook_draft"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-complete_task",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "complete_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "complete_task"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-reopen_task",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "reopen_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reopen_task"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-create_event",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "create_event",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "create_event"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-uni_attachments",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "uni_attachments",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "uni_attachments"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-outlook_attachments",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "outlook_attachments",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "outlook_attachments"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-search_drive",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "search_drive",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "search_drive"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-read_drive",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "read_drive",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "read_drive"
             }
           ]
         },
@@ -387,7 +651,7 @@
         "resource": "message",
         "operation": "getAll",
         "returnAll": false,
-        "limit": 20,
+        "limit": "={{ Math.min(Number($('Webhook (Agent Tools)').first().json.body.args.limit) || 20, 50) }}",
         "simple": true,
         "filters": {
           "q": "={{ $('Webhook (Agent Tools)').first().json.body.args.query }}"
@@ -465,7 +729,197 @@
     },
     {
       "parameters": {
-        "jsCode": "const tool = String($('Webhook (Agent Tools)').first().json.body?.tool || '');\nconst items = $input.all().map((i) => i.json || {});\nconst failed = items.find((j) => j.error);\nif (failed) {\n  const msg = typeof failed.error === 'string' ? failed.error : (failed.error.message || JSON.stringify(failed.error));\n  return [{ json: { ok: false, error: `${tool}: ${String(msg).slice(0, 400)}` } }];\n}\nconst text = (v) => (v && typeof v === 'object' ? String(v.text || v.value?.[0]?.address || '') : String(v || ''));\nlet data;\nif (tool === 'list_tasks') {\n  data = items.filter((t) => t.title).slice(0, 100).map((t) => ({ title: t.title, due: String(t.due || '').slice(0, 10), notes: String(t.notes || '').slice(0, 300) }));\n} else if (tool === 'create_task') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_task: Google returned no task' } }];\n  data = { created: items[0].title };\n} else if (tool === 'get_calendar') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: 'get_calendar: Outlook returned no list' } }];\n  data = items[0].value.map((e) => ({\n    subject: e.subject, start: String(e.start?.dateTime || '').slice(0, 16), end: String(e.end?.dateTime || '').slice(0, 16), all_day: Boolean(e.isAllDay),\n    location: e.location?.displayName || '', organizer: e.organizer?.emailAddress?.name || '', preview: String(e.bodyPreview || '').slice(0, 300)\n  }));\n} else if (tool === 'search_uni_email') {\n  data = items.filter((m) => m.id).map((m) => ({\n    id: m.id, from: text(m.From || m.from), subject: text(m.Subject || m.subject),\n    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString().slice(0, 16) : text(m.Date || m.date), snippet: String(m.snippet || '').slice(0, 300)\n  }));\n} else if (tool === 'read_uni_email') {\n  const m = items[0] || {};\n  if (!m.id) return [{ json: { ok: false, error: 'read_uni_email: email not found' } }];\n  const html = String(m.html || m.textAsHtml || '').replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ').replace(/<br\\s*\\/?>|<\\/(p|div|tr|li|h\\d)>/gi, '\\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\n  const body = String(m.text || '').trim() || html;\n  data = { id: m.id, from: text(m.from), to: text(m.to), date: String(m.date || ''), subject: String(m.subject || ''), body: body.replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'save_email_draft') {\n  if (!items[0]?.id && !items[0]?.message) return [{ json: { ok: false, error: 'save_email_draft: Gmail returned no draft' } }];\n  data = 'Draft saved in the university Gmail. Not sent.';\n} else {\n  return [{ json: { ok: false, error: `Unknown tool: ${tool.slice(0, 40)}` } }];\n}\nreturn [{ json: { ok: true, data } }];"
+        "method": "GET",
+        "url": "={{ 'https://graph.microsoft.com/v1.0/me/' + ($('Webhook (Agent Tools)').first().json.body.tool === 'read_outlook_email' ? 'messages/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) + '?$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview,body' : $('Webhook (Agent Tools)').first().json.body.tool === 'search_outlook_email' ? 'messages?$top=20&$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview&$search=' + encodeURIComponent('\"' + String($('Webhook (Agent Tools)').first().json.body.args.query).replace(/[\"\\\\]/g, ' ') + '\"') : 'mailFolders/' + ($('Webhook (Agent Tools)').first().json.body.args.folder === 'sent' ? 'sentitems' : 'inbox') + '/messages?$top=50&$orderby=receivedDateTime%20desc&$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview&$filter=' + encodeURIComponent('receivedDateTime ge ' + new Date($('Webhook (Agent Tools)').first().json.body.args.since).toISOString())) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "outlook.body-content-type=\"text\""
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf15-read-outlook",
+      "name": "Read Outlook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      },
+      "position": [
+        920,
+        860
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ subject: $('Webhook (Agent Tools)').first().json.body.args.subject, body: { contentType: 'Text', content: $('Webhook (Agent Tools)').first().json.body.args.body }, toRecipients: $('Webhook (Agent Tools)').first().json.body.args.to ? [{ emailAddress: { address: $('Webhook (Agent Tools)').first().json.body.args.to } }] : [] }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf15-save-outlook-draft",
+      "name": "Save Outlook Draft",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      },
+      "position": [
+        920,
+        1020
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "update",
+        "task": "@default",
+        "taskId": "={{ $('Webhook (Agent Tools)').first().json.body.args.id }}",
+        "updateFields": {
+          "status": "={{ $('Webhook (Agent Tools)').first().json.body.tool === 'complete_task' ? 'completed' : 'needsAction' }}"
+        }
+      },
+      "id": "wf15-tick-task",
+      "name": "Tick Task",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      },
+      "position": [
+        920,
+        1180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/events",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ subject: $('Webhook (Agent Tools)').first().json.body.args.title, start: { dateTime: $('Webhook (Agent Tools)').first().json.body.args.start.replace(' ', 'T') + ':00', timeZone: 'Pakistan Standard Time' }, end: { dateTime: $('Webhook (Agent Tools)').first().json.body.args.end.replace(' ', 'T') + ':00', timeZone: 'Pakistan Standard Time' }, location: { displayName: $('Webhook (Agent Tools)').first().json.body.args.location || '' }, body: { contentType: 'Text', content: $('Webhook (Agent Tools)').first().json.body.args.notes || '' } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf15-create-event",
+      "name": "Create Event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      },
+      "position": [
+        920,
+        1340
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "get",
+        "messageId": "={{ $('Webhook (Agent Tools)').first().json.body.args.id }}",
+        "simple": false,
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "id": "wf15-uni-attachments",
+      "name": "Get Uni Attachments",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "CONFIGURE_GMAIL_CREDENTIAL",
+          "name": "University Gmail account"
+        }
+      },
+      "position": [
+        920,
+        1500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://graph.microsoft.com/v1.0/me/messages/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) + '/attachments?$top=10' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "wf15-outlook-attachments",
+      "name": "Get Outlook Attachments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      },
+      "position": [
+        920,
+        1660
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Saves up to 3 attachments on the phone and returns their text. Pictures, zips and programs are only named.\nconst cfg = $('Config (Agent Tools)').first().json;\nconst item = $input.first();\nif (item.json.error) return [item];\nconst found = Array.isArray(item.json.value)\n  ? item.json.value.filter((a) => a.contentBytes && !a.isInline).map((a) => ({ name: String(a.name || ''), b64: a.contentBytes }))\n  : [];\nfor (const [key, meta] of Object.entries(item.binary || {})) {\n  const buf = await this.helpers.getBinaryDataBuffer(0, key);\n  found.push({ name: String(meta.fileName || key), b64: buf.toString('base64') });\n}\nconst files = [];\nconst skipped = [];\nfor (const f of found) {\n  if (files.length >= 3 || f.b64.length > 20 * 1024 * 1024 || !/\\.(pdf|xlsx|docx|pptx|csv|txt|md)$/i.test(f.name)) { skipped.push(f.name); continue; }\n  try {\n    const res = await this.helpers.httpRequest({\n      method: 'POST',\n      url: `${cfg.bridge_base_url || 'http://127.0.0.1:3456'}/workspace/extract`,\n      headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n      body: { filename: f.name, content_base64: f.b64, subdir: 'inbox', max_chars: 6000 },\n      json: true,\n      timeout: 60000\n    });\n    files.push({ name: f.name, path: res.path || '', text: String(res.text || res.error || '').slice(0, 6000) });\n  } catch (err) { skipped.push(`${f.name} (could not be read)`); }\n}\nreturn [{ json: { files, skipped } }];"
+      },
+      "id": "wf15-extract-attachments",
+      "name": "Extract Attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1050,
+        1580
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const tool = String($('Webhook (Agent Tools)').first().json.body?.tool || '');\nconst items = $input.all().map((i) => i.json || {});\nconst failed = items.find((j) => j.error);\nif (failed) {\n  const msg = typeof failed.error === 'string' ? failed.error : (failed.error.message || JSON.stringify(failed.error));\n  return [{ json: { ok: false, error: `${tool}: ${String(msg).slice(0, 400)}` } }];\n}\nconst text = (v) => (v && typeof v === 'object' ? String(v.text || v.value?.[0]?.address || '') : String(v || ''));\nconst person = (p) => (p?.emailAddress ? `${p.emailAddress.name || ''} <${p.emailAddress.address || ''}>`.trim() : '');\nconst outlook = (m) => ({\n  id: m.id, from: person(m.from), to: (m.toRecipients || []).slice(0, 5).map(person).join(', '), subject: String(m.subject || ''),\n  date: String(m.receivedDateTime || '').slice(0, 16), snippet: String(m.bodyPreview || '').replace(/\\s+/g, ' ').slice(0, 300)\n});\nlet data;\nif (tool === 'list_tasks') {\n  data = items.filter((t) => t.title).slice(0, 100).map((t) => ({ id: t.id, title: t.title, due: String(t.due || '').slice(0, 10), notes: String(t.notes || '').slice(0, 300) }));\n} else if (tool === 'create_task') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_task: Google returned no task' } }];\n  data = { created: items[0].title };\n} else if (tool === 'complete_task' || tool === 'reopen_task') {\n  if (items[0]?.status !== (tool === 'complete_task' ? 'completed' : 'needsAction')) return [{ json: { ok: false, error: `${tool}: Google did not change the task` } }];\n  data = { title: items[0].title, status: items[0].status };\n} else if (tool === 'create_event') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_event: Outlook returned no event' } }];\n  data = { id: items[0].id, created: items[0].subject };\n} else if (tool === 'search_drive') {\n  if (!Array.isArray(items[0]?.files)) return [{ json: { ok: false, error: 'search_drive: Google returned no list' } }];\n  data = items[0].files.filter((d) => !/^n8n-backup-/.test(d.name)).map((d) => ({ id: d.id, name: d.name, kind: String(d.mimeType || '').split(/[./]/).pop(), date: String(d.modifiedTime || '').slice(0, 10) }));\n} else if (tool === 'read_drive') {\n  data = items[0];\n} else if (tool === 'uni_attachments' || tool === 'outlook_attachments') {\n  data = items[0].files?.length ? items[0] : { files: [], skipped: items[0].skipped || [], note: 'No attachment that can be read' };\n} else if (tool === 'get_calendar') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: 'get_calendar: Outlook returned no list' } }];\n  data = items[0].value.map((e) => ({\n    subject: e.subject, start: String(e.start?.dateTime || '').slice(0, 16), end: String(e.end?.dateTime || '').slice(0, 16), all_day: Boolean(e.isAllDay),\n    location: e.location?.displayName || '', organizer: e.organizer?.emailAddress?.name || '', preview: String(e.bodyPreview || '').slice(0, 300)\n  }));\n} else if (tool === 'search_uni_email') {\n  data = items.filter((m) => m.id).map((m) => ({\n    id: m.id, from: text(m.From || m.from), to: text(m.To || m.to), subject: text(m.Subject || m.subject),\n    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString().slice(0, 16) : text(m.Date || m.date), snippet: String(m.snippet || '').slice(0, 300)\n  }));\n} else if (tool === 'read_uni_email') {\n  const m = items[0] || {};\n  if (!m.id) return [{ json: { ok: false, error: 'read_uni_email: email not found' } }];\n  const html = String(m.html || m.textAsHtml || '').replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ').replace(/<br\\s*\\/?>|<\\/(p|div|tr|li|h\\d)>/gi, '\\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\n  const body = String(m.text || '').trim() || html;\n  data = { id: m.id, from: text(m.from), to: text(m.to), date: String(m.date || ''), subject: String(m.subject || ''), body: body.replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'list_outlook_mail' || tool === 'search_outlook_email') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: `${tool}: Outlook returned no list` } }];\n  data = items[0].value.map(outlook);\n} else if (tool === 'read_outlook_email') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'read_outlook_email: email not found' } }];\n  data = { ...outlook(items[0]), snippet: undefined, body: String(items[0].body?.content || '').replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'save_outlook_draft') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'save_outlook_draft: Outlook returned no draft' } }];\n  data = 'Draft saved in the personal Outlook. Not sent.';\n} else if (tool === 'save_email_draft') {\n  if (!items[0]?.id && !items[0]?.message) return [{ json: { ok: false, error: 'save_email_draft: Gmail returned no draft' } }];\n  data = 'Draft saved in the university Gmail. Not sent.';\n} else {\n  return [{ json: { ok: false, error: `Unknown tool: ${tool.slice(0, 40)}` } }];\n}\nreturn [{ json: { ok: true, data } }];"
       },
       "id": "wf15-format",
       "name": "Format Result",
@@ -474,6 +928,105 @@
       "position": [
         1180,
         300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://www.googleapis.com/drive/v3/files?pageSize=20&orderBy=modifiedTime%20desc&fields=' + encodeURIComponent('files(id,name,mimeType,modifiedTime,size)') + '&q=' + encodeURIComponent(\"trashed = false and mimeType != 'application/vnd.google-apps.folder' and (name contains '\" + String($('Webhook (Agent Tools)').first().json.body.args.query).replace(/[\\\\']/g, ' ') + \"' or fullText contains '\" + String($('Webhook (Agent Tools)').first().json.body.args.query).replace(/[\\\\']/g, ' ') + \"')\") }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf15-search-drive",
+      "name": "Search Drive",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "CONFIGURE_DRIVE_CREDENTIAL",
+          "name": "Google Drive account"
+        }
+      },
+      "position": [
+        920,
+        1820
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) + '?fields=id,name,mimeType,size,webViewLink' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf15-drive-file",
+      "name": "Get Drive File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "CONFIGURE_DRIVE_CREDENTIAL",
+          "name": "Google Drive account"
+        }
+      },
+      "position": [
+        920,
+        1980
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) + ($json.mimeType === 'application/vnd.google-apps.spreadsheet' ? '/export?mimeType=text/csv' : /^application\\/vnd\\.google-apps\\.(document|presentation)$/.test($json.mimeType || '') ? '/export?mimeType=text/plain' : /\\.(pdf|xlsx|docx|pptx|csv|txt|md)$/i.test($json.name || '') && Number($json.size) < 15000000 ? '?alt=media' : '?fields=id') }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleDriveOAuth2Api",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "wf15-drive-download",
+      "name": "Download Drive File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "CONFIGURE_DRIVE_CREDENTIAL",
+          "name": "Google Drive account"
+        }
+      },
+      "position": [
+        1050,
+        1980
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Text of one Drive file. Google files arrive as text, others are read by the phone's own extractor.\nconst cfg = $('Config (Agent Tools)').first().json;\nconst meta = $('Get Drive File').first().json;\nif (meta.error || !meta.id) return [{ json: { error: 'That Drive file was not found' } }];\nconst item = $input.first();\nif (item.json.error) return [{ json: { error: 'That Drive file could not be downloaded' } }];\nconst out = { name: String(meta.name || ''), link: String(meta.webViewLink || '') };\nconst key = Object.keys(item.binary || {})[0];\nconst native = /^application\\/vnd\\.google-apps\\.(document|presentation|spreadsheet)$/.test(meta.mimeType || '');\nconst readable = native || (/\\.(pdf|xlsx|docx|pptx|csv|txt|md)$/i.test(out.name) && Number(meta.size) < 15000000);\nif (!key || !readable) return [{ json: { ...out, text: '', note: 'This kind of file, or a file this big, cannot be read' } }];\nconst buf = await this.helpers.getBinaryDataBuffer(0, key);\nif (native) {\n  const text = buf.toString('utf8').replace(/^\\uFEFF/, '');\n  return [{ json: { ...out, text: text.slice(0, 20000), cut: text.length > 20000, note: meta.mimeType.endsWith('spreadsheet') ? 'First sheet only' : undefined } }];\n}\nconst res = await this.helpers.httpRequest({\n  method: 'POST',\n  url: `${cfg.bridge_base_url || 'http://127.0.0.1:3456'}/workspace/extract`,\n  headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n  body: { filename: out.name, content_base64: buf.toString('base64'), subdir: 'inbox', max_chars: 20000 },\n  json: true,\n  timeout: 60000\n});\nreturn [{ json: { ...out, text: String(res.text || '').slice(0, 20000), cut: Boolean(res.truncated), path: String(res.path || '') } }];"
+      },
+      "id": "wf15-drive-text",
+      "name": "Read Drive File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        1980
       ]
     }
   ],
@@ -564,6 +1117,83 @@
         ],
         [
           {
+            "node": "Read Outlook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Outlook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Read Outlook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Outlook Draft",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tick Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tick Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Uni Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Outlook Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Search Drive",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Drive File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "Format Result",
             "type": "main",
             "index": 0
@@ -627,6 +1257,127 @@
       ]
     },
     "Save Email Draft": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Outlook": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Outlook Draft": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tick Task": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Event": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Attachments": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Uni Attachments": {
+      "main": [
+        [
+          {
+            "node": "Extract Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Outlook Attachments": {
+      "main": [
+        [
+          {
+            "node": "Extract Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Drive": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Drive File": {
+      "main": [
+        [
+          {
+            "node": "Download Drive File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Drive File": {
+      "main": [
+        [
+          {
+            "node": "Read Drive File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Drive File": {
       "main": [
         [
           {

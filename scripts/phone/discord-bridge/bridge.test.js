@@ -11,6 +11,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { checkOutgoing } = require('./outgoing.js');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-test-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -58,11 +59,17 @@ require.cache[libPath] = { ...require.cache[libPath], id: libPath, loaded: true,
 
 // Fake task agent: only remembers what it was asked to warm.
 const warmed = [];
+const reviews = [];
+let verdict = { ok: true, verdict: 'match', reason: 'Same person' };
 const agentServer = http.createServer((req, res) => {
   let raw = '';
   req.on('data', (c) => (raw += c));
   req.on('end', () => {
     if (req.url === '/warm') warmed.push(JSON.parse(raw));
+    if (req.url === '/review') {
+      reviews.push(JSON.parse(raw));
+      return verdict ? res.writeHead(200).end(JSON.stringify(verdict)) : req.socket.destroy();
+    }
     res.writeHead(200).end('{"ok":true}');
   });
 });
@@ -109,7 +116,7 @@ test.before(async () => {
     BRIDGE_PORT: String(port), BRIDGE_HOST: '127.0.0.1', BRIDGE_SHARED_SECRET: SECRET,
     STATE_DB_PATH: path.join(dir, 'state.db'), WORKSPACE_DIR: path.join(dir, 'ws'), EXTRACT_SCRIPT: path.join(dir, 'none.py'),
     DISCORD_BOT_TOKEN: '', DISCORD_ASSISTANT_BOT_TOKEN: 'fake', DISCORD_CHANNEL_ID: 'budget', DISCORD_ASSISTANT_CHANNEL_ID: 'chan',
-    DISCORD_ALLOWED_USER_IDS: 'me',
+    DISCORD_ALLOWED_USER_IDS: 'me', BACKUP_DIR: path.join(dir, 'backups'),
     N8N_ASSISTANT_WEBHOOK_URL: `${hook}/chat`, N8N_APPROVAL_EXECUTE_WEBHOOK_URL: `${hook}/approval`, N8N_DUET_WORKER_WEBHOOK_URL: `${hook}/worker`,
   });
   // An existing memory, as on the first start after the update.
@@ -295,6 +302,129 @@ test('memory waits for a yes, then is saved', async () => {
   assert.ok((await state()).memory.rules.some((r) => r.content === 'From a file'));
 });
 
+test('secrets are blocked, private details are pointed out, ordinary mail is left alone', () => {
+  const blocked = (t) => checkOutgoing('a@example.com', 'Hi', t).blocked;
+  const bad = {
+    'a card number': ['Card 4111 1111 1111 1111 exp 12/29', '5555-5555-5555-4444', '4111\u200b111111111111'],
+    'a bank account number': ['PK36 SCBL 0000 0011 2345 6702', 'pk36scbl0000001123456702 thanks', 'Account number: 0123 4567 8901'],
+    'a CNIC number': ['My CNIC is 35202-1234567-1', 'CNIC 3520212345671'],
+    'a one-time code': ['Your OTP is 482913', '482913 is your verification code'],
+    'a password or PIN': ['password: hunter2', 'the wifi password is Toad!2026', 'PIN = 4821', 'Password: correcthorse'],
+    'a private key': ['-----BEGIN OPENSSH ' + 'PRIVATE KEY-----'],
+    'an access key or token': [`ghp_${'a1B2'.repeat(9)}`],
+    'a passport number': ['Passport no. AB1234567'],
+  };
+  for (const [name, texts] of Object.entries(bad)) for (const t of texts) assert.ok(blocked(t).includes(name), `${name}: ${t}`);
+  for (const t of [
+    'See you on 2026-12-24 at 18:30, room 204. Call me on +92 300 1234567.', 'Order 1234567890123456 has shipped', 'Roll number 22L-6789, section CS-5B',
+    'I forgot my password, please reset it', 'The password is wrong', 'Password: please reset it', 'Assignment 3 is worth 15 marks', 'My student account number is on the form',
+    'Zoom: https://zoom.us/j/98765432101', 'The code is in main.py line 120', 'Tracking RR123456789PK',
+  ]) assert.deepEqual(blocked(t), [], t);
+  assert.deepEqual(checkOutgoing('My salary and my medical report').private, ['health', 'money']);
+  assert.deepEqual(checkOutgoing('Lunch on Friday?'), { blocked: [], private: [] });
+});
+
+test('an email with a card number gets no card, and one already waiting can not be approved', async () => {
+  const mail = { action_type: 'send_email', title: 'Send', payload: { to: 'a@example.com', subject: 'Pay', body: 'Use 4111 1111 1111 1111' } };
+  const before = (await state()).approvals.length;
+  const refused = await call('/discord/assistant-approve', mail);
+  assert.equal(refused.http, 422);
+  assert.match(refused.error, /a card number.*Take it out/);
+  assert.equal((await state()).approvals.length, before);
+  const id = await approve({ body: 'fine' });
+  db.prepare('UPDATE pending_approvals SET payload_json = ? WHERE id = ?').run(JSON.stringify(mail.payload), id);
+  assert.equal((await call(`/app/approvals/${id}`, { action: 'yes' })).http, 422);
+  assert.equal(ran(id), 0);
+  assert.equal((await call(`/app/approvals/${id}`, { action: 'no' })).status, 'cancelled');
+});
+
+test('the second check shows on the card, and says so when it could not run', async () => {
+  const card = async (request, extra = {}) => (await call('/discord/assistant-approve', { action_type: 'send_email', title: 'Send', request, payload: { to: 'a@example.com', body: 'hello', ...extra } })).approval_id;
+  const check = async (id) => (await state()).approvals.find((a) => a.id === id).check;
+  const settled = (id) => until(async () => { const c = await check(id); return c.verdict !== 'checking' && c; }, 'verdict');
+  const one = await card('Say hello to A');
+  assert.deepEqual(await settled(one), { private: [], verdict: 'match', reason: 'Same person' });
+  assert.equal(reviews.at(-1).request, 'Say hello to A');
+  assert.equal(reviews.at(-1).payload.body, 'hello');
+  const shown = () => JSON.stringify(discord.sent.find((m) => JSON.stringify(m.payload).includes(one)).edits.at(-1));
+  await until(() => discord.sent.find((m) => JSON.stringify(m.payload).includes(one)).edits.length, 'card updated');
+  assert.match(shown(), /Matches what you asked/);
+  verdict = { ok: true, verdict: 'mismatch', reason: 'Different person' };
+  assert.equal((await settled(await card('Say hello to B', { body: 'my diagnosis' }))).private[0], 'health');
+  verdict = null;
+  assert.equal((await settled(await card('Say hello to C'))).verdict, 'unknown');
+  verdict = { ok: true, verdict: 'match', reason: '' };
+  const count = reviews.length;
+  assert.equal((await check(await card(''))).verdict, 'unknown'); // nothing to compare with
+  assert.equal(reviews.length, count);
+});
+
+test('repeating reminders keep their time however late they run, and monthly keeps its day', async () => {
+  const add = async (recurrence, due) => {
+    const { id } = await call('/assistant/reminders', { title: `R ${recurrence}`, due_at: '2099-01-01 08:00', recurrence });
+    db.prepare('UPDATE assistant_reminders SET due_at = ? WHERE id = ?').run(due, id);
+    return id;
+  };
+  const day = 86400000;
+  const ago = (ms) => new Date(Math.floor((Date.now() - ms) / 1000) * 1000).toISOString();
+  const start = ago(4 * day + 137000);
+  const daily = await add('daily', start);
+  for (let i = 0; i < 4; i += 1) {
+    const next = Date.parse((await call(`/assistant/reminders/${daily}/ack`, {})).next_due_at);
+    assert.equal((next - Date.parse(start)) % day, 0);
+    assert.ok(next > Date.now() && next <= Date.now() + day);
+    db.prepare('UPDATE assistant_reminders SET due_at = ? WHERE id = ?').run(new Date(next - (i + 1) * day).toISOString(), daily);
+  }
+  const weekdays = await add('weekdays', start);
+  const wd = new Date(Date.parse((await call(`/assistant/reminders/${weekdays}/ack`, {})).next_due_at) + 5 * 3600000).getUTCDay();
+  assert.ok(wd > 0 && wd < 6);
+  const weekly = await add('weekly', start);
+  assert.equal(Date.parse((await call(`/assistant/reminders/${weekly}/ack`, {})).next_due_at) - Date.parse(start), 7 * day);
+
+  const monthly = await add('monthly', '2099-01-31T03:00:00.000Z');
+  db.prepare('UPDATE assistant_reminders SET month_day = 31 WHERE id = ?').run(monthly);
+  const seen = [];
+  for (let i = 0; i < 3; i += 1) seen.push((await call(`/assistant/reminders/${monthly}/ack`, {})).next_due_at);
+  assert.deepEqual(seen, ['2099-02-28T03:00:00.000Z', '2099-03-31T03:00:00.000Z', '2099-04-30T03:00:00.000Z']);
+  assert.equal(db.prepare('SELECT month_day FROM assistant_reminders WHERE id = ?').get((await call('/assistant/reminders', { title: 'Rent', due_at: '2099-01-05 01:00', recurrence: 'monthly' })).id).month_day, 5);
+  db.prepare("UPDATE assistant_reminders SET status = 'cancelled'").run();
+});
+
+test('paused skips repeating reminders without piling up, and leaves one-time ones alone', async () => {
+  await call('/assistant/memory', { set_settings: { paused: true, quiet_hours: 'off' } });
+  assert.equal((await state()).memory.settings.paused, true);
+  assert.equal((await call('/assistant/context')).paused, true);
+  const past = new Date(Date.now() - 60000).toISOString();
+  const ids = {};
+  for (const recurrence of ['daily', 'once']) {
+    ids[recurrence] = (await call('/assistant/reminders', { title: recurrence, due_at: '2099-01-01 08:00', recurrence })).id;
+    db.prepare('UPDATE assistant_reminders SET due_at = ? WHERE id = ?').run(past, ids[recurrence]);
+  }
+  const due = async () => (await call('/assistant/reminders/due')).due.map((r) => r.id);
+  assert.deepEqual(await due(), [ids.once]);
+  await call('/assistant/memory', { set_settings: { paused: false } });
+  assert.equal((await state()).memory.settings.paused, false);
+  assert.deepEqual(await due(), [ids.once]); // the skipped run is gone, tomorrow's is on time
+  const row = db.prepare('SELECT due_at, status FROM assistant_reminders WHERE id = ?').get(ids.daily);
+  assert.equal(Date.parse(row.due_at) - Date.parse(past), 86400000);
+  assert.equal(row.status, 'active');
+});
+
+test('search finds old messages and tasks by every word, and treats symbols as plain text', async () => {
+  const add = db.prepare("INSERT INTO app_messages (role, text, created_at) VALUES ('user', ?, ?)");
+  add.run(`${'x'.repeat(500)} The Zebra report is 100% ready ${'y'.repeat(3000)}`, '2026-01-02T00:00:00.000Z');
+  add.run('zebra crossing', '2026-01-03T00:00:00.000Z');
+  db.exec("CREATE TABLE IF NOT EXISTS agent_tasks (id INTEGER PRIMARY KEY, goal TEXT, status TEXT, result TEXT, updated_at TEXT); INSERT INTO agent_tasks VALUES (900, 'Find the zebra report', 'done', 'Found', '2026-01-04T00:00:00.000Z')");
+  const find = async (q) => (await call(`/app/search?q=${encodeURIComponent(q)}`)).results;
+  assert.deepEqual((await find('zebra')).map((r) => r.type), ['task', 'message', 'message']);
+  const [task, message] = await find('REPORT zebra');
+  assert.equal(task.id, 900);
+  assert.match(message.text, /^…x+ The Zebra report is 100% ready y+…$/);
+  assert.equal((await find('zebra 100%')).length, 1);
+  assert.equal((await find('zebra 1%0')).length, 0);
+  assert.deepEqual(await find(' '), []);
+});
+
 test('with Discord down the app still gets replies and approvals, without repeats', async () => {
   discord.up = false;
   const id = await approve();
@@ -311,4 +441,38 @@ test('with Discord down the app still gets replies and approvals, without repeat
   discord.up = true;
   assert.equal((await call('/discord/assistant-reply', { channel_id: 'chan', reply: 'still here' })).http, 200);
   assert.equal((await state()).messages.filter((m) => m.text === 'still here').length, 1);
+});
+
+// Last, because it empties the database.
+test('deleting my data clears chat and memory, and keeps the budget, tracker, settings and safety rules', async () => {
+  const count = (table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
+  db.exec(`INSERT INTO emails VALUES ('bank1', 'processed', '{}', 'x'); INSERT INTO uni_tasks (discord_message_id) VALUES ('u1');
+    INSERT INTO assistant_rules (kind, content, created_at) VALUES ('fact', 'Likes tea', 'x'); INSERT INTO assistant_profile VALUES ('identity', 'me', 'x');`);
+  await call('/assistant/memory', { set_settings: { quiet_hours: '22:00-06:00' } });
+  await call('/app/chat', { text: 'a private thing' });
+  fs.mkdirSync(process.env.BACKUP_DIR);
+  for (const f of ['n8n-backup-20261223-100731.tar.gz.enc', 'other.txt']) fs.writeFileSync(path.join(process.env.BACKUP_DIR, f), 'x');
+  const copy = path.join(dir, 'duet-deploy9', 'prev', 'state.db');
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.writeFileSync(copy, 'x');
+  assert.equal((await call('/app/erase', { confirm: 'yes' })).http, 400);
+  assert.equal((await call('/app/erase', { confirm: 'DELETE' })).http, 409); // an answer is being written
+  await call('/discord/assistant-reply', { channel_id: 'chan', reply: 'done' });
+  const before = { reminders: count('assistant_reminders'), safety: count('assistant_rules', "kind = 'safety'"), emails: count('emails') };
+  assert.ok(before.reminders && before.safety);
+  assert.equal((await call('/app/erase', { confirm: 'DELETE' })).http, 200);
+  const now = await state();
+  assert.deepEqual([now.messages, now.memory.profile, now.approvals], [[], {}, []]);
+  assert.equal(count('assistant_memory') + count('assistant_rules', "kind <> 'safety'"), 0);
+  assert.deepEqual({ reminders: count('assistant_reminders'), safety: count('assistant_rules', "kind = 'safety'"), emails: count('emails') }, before);
+  assert.equal(count('uni_tasks', "discord_message_id = 'u1'"), 1);
+  assert.equal(now.memory.settings.quiet_hours, '22:00-06:00');
+  assert.ok(now.memory.skills.length); // the starter skills are back
+  for (const f of ['state.db', 'state.db-wal']) assert.ok(!fs.existsSync(path.join(dir, f)) || !fs.readFileSync(path.join(dir, f)).includes('a private thing'), f);
+  assert.equal(fs.readdirSync(process.env.BACKUP_DIR).length, 2);
+  assert.ok(fs.existsSync(copy));
+  await call('/app/erase', { confirm: 'DELETE', reminders: true, backups: true });
+  assert.equal(count('assistant_reminders'), 0);
+  assert.deepEqual(fs.readdirSync(process.env.BACKUP_DIR), ['other.txt']);
+  assert.equal(fs.existsSync(copy), false);
 });

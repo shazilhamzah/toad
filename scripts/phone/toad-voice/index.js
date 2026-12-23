@@ -249,6 +249,7 @@ function createVoice({ secret, engine, createBrainFor, saveCall, WebSocketServer
       }
       if (m.t === 'played') return call.played(m.r, m.at, Boolean(m.done));
       if (m.t === 'mute') return call.mute(m.on);
+      if (m.t === 'view') return call.view(m.file);
       if (m.t === 'hush') return call.hush();
       if (m.t === 'bye') return call.end('hung up');
       return undefined;

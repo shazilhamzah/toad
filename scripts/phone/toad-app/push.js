@@ -115,6 +115,11 @@ function createPush({ file, now = Date.now, log = console, send = fetch }) {
       save();
       return true;
     },
+    // Notifications held overnight can quote the chat.
+    forget() {
+      Object.assign(data, { seen: null, held: [] });
+      save();
+    },
     unsubscribe(session) {
       data.subs = data.subs.filter((s) => s.session !== session);
       save();

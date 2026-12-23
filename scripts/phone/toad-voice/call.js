@@ -186,6 +186,7 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
   let reply = null;
   let replies = 0;
   let heardNote = '';
+  let openedFile = '';
   let fillers = 0;
   let speaking = Promise.resolve();
 
@@ -318,8 +319,8 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
     if (r.over || ended) return;
     const text = pending.join(' ');
     pending = [];
-    const note = heardNote;
-    heardNote = '';
+    const note = [heardNote, openedFile && `They just opened the file ${openedFile} in the app.`].filter(Boolean).join(' ');
+    heardNote = openedFile = '';
     const splitter = createSplitter();
     const act = (part) => {
       if (r.over || ended) return;
@@ -404,6 +405,10 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
       if (!reply || reply.id !== r || reply.over) return;
       reply.played = Math.max(reply.played, Math.min(Number(at) || 0, reply.total()));
       if (done && reply.closed) finishReply(reply);
+    },
+    // Only a path inside the workspace: this goes into what the model reads.
+    view(file) {
+      if (/^(research|uni|uploads|inbox)\/[^/\\()[\]\n\r]{1,150}$/.test(String(file))) openedFile = String(file);
     },
     // The stop button, or tapping Toad while it talks.
     hush() {

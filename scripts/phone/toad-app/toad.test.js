@@ -30,7 +30,8 @@ async function upstream(routes) {
     for await (const c of req) raw += c;
     const key = `${req.method} ${req.url}`;
     calls.push({ key, secret: req.headers['x-bridge-secret'], body: raw && JSON.parse(raw) });
-    const [status, body] = routes[key] ?? [404, { ok: false, error: `internal detail ${key}` }];
+    const route = routes[key];
+    const [status, body] = (typeof route === 'function' ? route() : route) ?? [404, { ok: false, error: `internal detail ${key}` }];
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body));
   });
@@ -255,7 +256,7 @@ test('every route except session, setup and login needs a login', async (t) => {
   for (const c of ['', 'toad=', 'toad=abc', `toad=${'A'.repeat(43)}`, 'toad=__proto__']) {
     s.cookie(c);
     for (const url of ['/api/state', '/api/file?dir=research&name=note.md', '/api/nope']) assert.equal((await s.get(url)).status, 401, url);
-    for (const url of ['/api/chat', '/api/upload', '/api/tasks', '/api/tasks/1/stop', '/api/approvals/a', '/api/memory', '/api/reminders/1/cancel', '/api/run', '/api/logout']) assert.equal((await s.post(url, { text: 'x' })).status, 401, url);
+    for (const url of ['/api/erase', '/api/files/pin', '/api/files/undo', '/api/todos/G-1/done', '/api/chat', '/api/upload', '/api/tasks', '/api/tasks/1/stop', '/api/approvals/a', '/api/memory', '/api/reminders/1/cancel', '/api/run', '/api/logout']) assert.equal((await s.post(url, { text: 'x' })).status, 401, url);
   }
   assert.equal(s.up.calls.length, 0);
   s.cookie(good);
@@ -396,11 +397,53 @@ test('uploads belong to one session, are used once, and expire', async (t) => {
   assert.equal((await s.post('/api/upload', { filename: 'a', content_base64: 'AAAA'.repeat(5 * 1024 * 1024 + 1) })).status, 413);
 });
 
+test('files: details, previews, pins and undo; web pages are locked down', async (t) => {
+  const ok = [200, { ok: true }];
+  const s = await setup(t, { routes: {
+    'GET /app/state': [200, STATE], 'GET /tasks?full=1': [200, { ok: true, tasks: [] }],
+    'GET /files': [200, { ok: true, files: [{ path: 'research/p.docx', editable: true, pinned: true, versions: 2, sources: [{ kind: 'web', title: 'a', url: 'https://a.example' }], task_id: 3 }] }],
+    'GET /files/preview?path=research%2Fp.docx': [200, { ok: true, kind: 'docx', markdown: '# P' }],
+    'POST /files/pin': ok, 'POST /files/undo': [409, { ok: false }],
+  } });
+  fs.mkdirSync(path.join(s.ws, 'research'), { recursive: true });
+  fs.writeFileSync(path.join(s.ws, 'research/p.docx'), 'x');
+  fs.writeFileSync(path.join(s.ws, 'research/p.html'), '<script>top.x=1</script>hi');
+  const { files } = (await s.get('/api/state')).json;
+  const file = files.find((f) => f.name === 'p.docx');
+  assert.deepEqual([file.editable, file.pinned, file.versions, file.sources.length, file.task_id], [true, true, 2, 1, undefined]);
+  assert.deepEqual((await s.get('/api/preview?dir=research&name=p.docx')).json, { ok: true, kind: 'docx', text: '# P', md: true });
+  assert.equal((await s.post('/api/files/pin', { dir: 'research', name: 'p.docx', on: true })).status, 200);
+  assert.deepEqual(s.up.find('POST /files/pin')[0].body, { path: 'research/p.docx', on: true });
+  assert.equal((await s.post('/api/files/undo', { dir: 'research', name: 'p.docx' })).status, 409);
+  const page = await s.get('/api/page?dir=research&name=p.html');
+  assert.match(page.headers['content-security-policy'], /^sandbox; default-src 'none'/);
+  assert.equal(page.headers['x-frame-options'], 'SAMEORIGIN');
+  assert.equal((await s.get('/api/page?dir=research&name=p.docx')).status, 404);
+  assert.equal((await s.get('/api/page?dir=..&name=p.html')).status, 404);
+});
+
+test('deleting everything needs the word, waits for an answer in progress, and does tasks before chat', async (t) => {
+  let busy = true;
+  const s = await setup(t, { routes: {
+    'GET /app/state': () => [200, { ...STATE, busy }], 'GET /tasks?full=1': [200, { ok: true, tasks: [] }],
+    'POST /erase': [200, { ok: true, deleted: { tasks: 2, files: 3 } }], 'POST /app/erase': [200, { ok: true, deleted: { app_messages: 9 } }],
+  } });
+  for (const confirm of [undefined, '', 'delete', true]) assert.equal((await s.post('/api/erase', { confirm })).status, 400);
+  assert.equal((await s.post('/api/erase', { confirm: 'DELETE' })).status, 409);
+  assert.equal(s.up.find('POST /erase').length, 0);
+  busy = false;
+  assert.deepEqual((await s.post('/api/erase', { confirm: 'DELETE', reminders: true, backups: 'yes' })).json.deleted, { tasks: 2, files: 3, app_messages: 9 });
+  assert.deepEqual(s.up.find('POST /app/erase')[0].body, { confirm: 'DELETE', reminders: true, backups: false });
+});
+
 test('tasks, approvals, reminders, memory and runs reach the right place', async (t) => {
   const ok = [200, { ok: true }];
   const s = await setup(t, { routes: {
-    'POST /tasks': [201, { id: 5, ahead: 1 }], 'POST /tasks/5/stop': ok, 'POST /tasks/5/resume': [409, { error: 'internal' }], 'POST /tasks/5/answer': ok,
+    'POST /tasks': [201, { id: 5, ahead: 1 }], 'POST /tasks/5/stop': ok, 'POST /tasks/5/resume': [409, { error: 'internal' }], 'POST /tasks/5/answer': ok, 'POST /tasks/5/steer': ok,
+    'POST /webhook/agent-tools': [200, { ok: true, data: [{ id: 'G-1', title: 'Print' }] }], 'GET /app/search?q=os%20%26%20lab': [200, { ok: true, results: [{ type: 'message', id: 1 }] }],
     'POST /app/approvals/apr-1': [200, { ok: true, status: 'executing' }], 'POST /app/approvals/apr-2': [409, { ok: false, error: 'internal' }],
+    'POST /checkin': ok, 'POST /suggestions/7/start': [200, { ok: true, status: 'started', task_id: 12 }], 'POST /suggestions/8/later': [409, { ok: false }],
+    'GET /suggestions': [200, { ok: true, suggestions: [{ id: 7, title: 'Reply to Ali' }] }],
     'POST /app/reminders/3/cancel': ok, 'POST /assistant/memory': ok, 'POST /webhook/run-briefing': ok,
   } });
   assert.deepEqual((await s.post('/api/tasks', { goal: ' plan ' })).json, { ok: true, id: 5, ahead: 1 });
@@ -410,6 +453,14 @@ test('tasks, approvals, reminders, memory and runs reach the right place', async
   assert.equal((await s.post('/api/tasks/6/stop')).status, 404);
   assert.equal((await s.post('/api/tasks/5/answer', { text: 'B' })).status, 200);
   assert.deepEqual(s.up.find('POST /tasks/5/answer')[0].body, { text: 'B' });
+  assert.equal((await s.post('/api/tasks/5/steer', { text: ' Only Monday ' })).status, 200);
+  assert.deepEqual(s.up.find('POST /tasks/5/steer')[0].body, { text: 'Only Monday' });
+  assert.equal((await s.post('/api/tasks/5/steer', { text: ' ' })).status, 400);
+  assert.equal((await s.post('/api/todos/G-1/done')).status, 200);
+  assert.equal((await s.post('/api/todos/G-1/undo')).status, 200);
+  assert.deepEqual(s.up.find('POST /webhook/agent-tools').map((r) => r.body).filter((b) => b.tool !== 'list_tasks'), [{ tool: 'complete_task', args: { id: 'G-1' } }, { tool: 'reopen_task', args: { id: 'G-1' } }]);
+  assert.equal((await s.post('/api/todos/..%2Fx/done')).status, 404);
+  assert.equal((await s.get('/api/search?q=os%20%26%20lab')).json.results.length, 1);
   assert.equal((await s.post('/api/tasks/5/delete')).status, 404);
   assert.deepEqual((await s.post('/api/approvals/apr-1', { action: 'yes', payload: { to: 'x' } })).json, { ok: true, status: 'executing' });
   assert.deepEqual(s.up.find('POST /app/approvals/apr-1')[0].body, { action: 'yes' });
@@ -419,8 +470,17 @@ test('tasks, approvals, reminders, memory and runs reach the right place', async
   assert.equal((await s.post('/api/reminders/3/cancel')).status, 200);
   assert.equal((await s.post('/api/memory', { add_rules: [{ kind: 'safety', content: 'Ask first', x: 1 }], delete_rule_ids: [2, 'x', -1], set_settings: { model_profile: 'deep', quiet_hours: '23:00-07:00', onboarding_active: '1' }, profile_updates: { identity: 'x' }, requires_confirmation: true })).status, 200);
   assert.deepEqual(s.up.find('POST /assistant/memory')[0].body, { add_rules: [{ kind: 'rule', content: 'Ask first' }], delete_rule_ids: [2], set_settings: { model_profile: 'deep', quiet_hours: '23:00-07:00' } });
+  assert.equal((await s.post('/api/memory', { set_settings: { paused: true } })).status, 200);
+  assert.deepEqual(s.up.find('POST /assistant/memory')[1].body, { set_settings: { paused: true } });
+  assert.equal((await s.post('/api/memory', { set_settings: { paused: 'yes' } })).status, 400);
   assert.equal((await s.post('/api/memory', { profile_updates: { identity: 'x' } })).status, 400);
   assert.equal((await s.post('/api/run', { what: 'briefing' })).status, 200);
+  assert.equal((await s.post('/api/run', { what: 'checkin' })).status, 200);
+  assert.equal(s.up.find('POST /checkin').length, 1);
+  assert.equal((await s.get('/api/state')).json.suggestions[0].id, 7);
+  assert.equal((await s.post('/api/suggestions/7/start', {})).json.id, 12);
+  assert.equal((await s.post('/api/suggestions/8/later', {})).status, 409);
+  assert.equal((await s.post('/api/suggestions/8/delete', {})).status, 404);
   for (const what of ['nope', 'constructor', undefined]) assert.equal((await s.post('/api/run', { what })).status, 400);
 });
 

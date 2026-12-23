@@ -9,19 +9,20 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-// agy has its own terminal, file and web tools. These rules block most of them;
-// a guarded session also ends the call if it sees any built-in tool being used.
+// agy has its own terminal, file and web tools. Without rules it reads any file on the phone.
+// These rules block files and commands. They can't block web search, so every session also watches
+// which built-in tools are used and ends if one isn't allowed: 'none' allows nothing, 'search' only web search.
 const DENY_SETTINGS = JSON.stringify({
   permissions: { deny: ['read_file(*)', 'write_file(*)', 'read_url(*)', 'command(*)', 'mcp(*)'] },
 });
+const ALLOWED = { none: ['finish'], search: ['finish', 'search_web'] };
 const QUOTA_RE = /quota|rate.?limit|usage limit|limit reached|RESOURCE_EXHAUSTED|\b429\b/i;
 const coded = (message, code) => Object.assign(new Error(message), { code });
 
-function startSession({ bin, model, effort, guarded }) {
+function startSession({ bin, model, effort, tools }) {
   const cwd = path.join(os.tmpdir(), 'duet-agent-empty');
   fs.mkdirSync(cwd, { recursive: true });
-  const args = ['--print=', '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands'];
-  if (guarded) args.push('--settings', DENY_SETTINGS);
+  const args = ['--print=', '--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands', '--settings', DENY_SETTINGS];
   if (model) args.push('--model', model);
   if (effort) args.push('--effort', effort);
   const child = spawn(bin[0], [...bin.slice(1), ...args], {
@@ -59,7 +60,7 @@ function startSession({ bin, model, effort, guarded }) {
       return;
     }
     const step = event.step_update;
-    if (guarded && step?.step_type === 'tool' && step.tool_name !== 'finish') {
+    if (step?.step_type === 'tool' && !ALLOWED[tools].includes(step.tool_name)) {
       return end(coded(`you tried to use the built-in tool "${step.tool_name}"`, 'NATIVE_TOOL'));
     }
     if (step?.step_type === 'agent_response' && step.text_delta) turn?.onDelta?.(step.text_delta);
@@ -124,21 +125,21 @@ function createPool({
   freeBytes = os.freemem,
 } = {}) {
   // One slot for chat and one for task steps, so an open app and a running task don't evict each other.
-  const spares = new Map(); // guarded -> { key, session, timer }
-  const clean = ({ model, effort, guarded = true } = {}) => ({
+  const spares = new Map(); // tools -> { key, session, timer }
+  const clean = ({ model, effort, tools } = {}) => ({
     model: /^[a-zA-Z0-9._-]{1,80}$/.test(model || '') ? model : '',
     effort: /^(none|low|medium|high|xhigh|max)$/.test(effort || '') ? effort : '',
-    guarded: guarded !== false,
+    tools: tools === 'search' ? 'search' : 'none',
   });
-  function drop(guarded) {
-    const spare = spares.get(guarded);
+  function drop(tools) {
+    const spare = spares.get(tools);
     if (!spare) return;
-    spares.delete(guarded);
+    spares.delete(tools);
     clearTimeout(spare.timer);
     spare.session.close();
   }
   function usable(spec) {
-    const spare = spares.get(spec.guarded);
+    const spare = spares.get(spec.tools);
     const ok = spare && spare.key === JSON.stringify(spec) && !spare.session.closed && Date.now() - spare.session.startedAt < maxAgeMs;
     return ok ? spare : null;
   }
@@ -148,13 +149,13 @@ function createPool({
     const spec = clean(options);
     let spare = usable(spec);
     if (!spare) {
-      drop(spec.guarded);
+      drop(spec.tools);
       if (freeBytes() < minFreeBytes) return false;
       spare = { key: JSON.stringify(spec), session: startSession({ bin, ...spec }), timer: null };
-      spares.set(spec.guarded, spare);
+      spares.set(spec.tools, spare);
     }
     clearTimeout(spare.timer);
-    spare.timer = setTimeout(drop, idleMs, spec.guarded);
+    spare.timer = setTimeout(drop, idleMs, spec.tools);
     spare.timer.unref();
     return true;
   }
@@ -163,7 +164,7 @@ function createPool({
     const spare = usable(spec);
     if (!spare) return startSession({ bin, ...spec });
     clearTimeout(spare.timer);
-    spares.delete(spec.guarded);
+    spares.delete(spec.tools);
     return spare.session;
   }
   // One question in a process of its own.

@@ -7,6 +7,7 @@ Supports:
   - Plain text / code / CSV / Markdown / JSON / HTML / XML
   - Excel (.xlsx) via stdlib zipfile + XML (all sheets, formatted as tables)
   - Word (.docx) via stdlib zipfile + XML (paragraphs + tables)
+  - PowerPoint (.pptx) via stdlib zipfile + XML (text of each slide)
   - PDF (.pdf) via poppler `pdftotext -layout` (fallback: pypdf/pdfplumber if installed)
   - Images (.png/.jpg/.jpeg/.webp) -> metadata notice for multimodal / follow-up
 
@@ -147,6 +148,18 @@ def extract_docx(path: str) -> str:
     return "\n".join(lines)
 
 
+def extract_pptx(path: str) -> str:
+    ns_a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    out = []
+    with zipfile.ZipFile(path, "r") as zf:
+        slides = [(int(m.group(1)), n) for n in zf.namelist() if (m := re.fullmatch(r"ppt/slides/slide(\d+)\.xml", n))]
+        for num, name in sorted(slides):
+            root = ET.fromstring(zf.read(name))
+            lines = ["".join(t.text or "" for t in p.iter(f"{{{ns_a}}}t")).strip() for p in root.iter(f"{{{ns_a}}}p")]
+            out.append(f"--- Slide {num} ---\n" + "\n".join(line for line in lines if line))
+    return "\n\n".join(out)
+
+
 def extract_pdf(path: str):
     if shutil.which("pdftotext"):
         proc = subprocess.run(
@@ -204,6 +217,9 @@ def main():
         elif ext == ".docx":
             text = extract_docx(file_path)
             method = "docx-xml"
+        elif ext == ".pptx":
+            text = extract_pptx(file_path)
+            method = "pptx-xml"
         elif ext == ".pdf":
             text, method = extract_pdf(file_path)
         elif ext in IMAGE_EXTS:

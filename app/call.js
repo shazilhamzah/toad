@@ -221,6 +221,8 @@ window.toadCall = ({ on, voice = () => 0 }) => {
       tell({ t: 'mute', on: muted });
       show();
     },
+    // A file opened during the call, so "make this shorter" means something.
+    view(file) { if (live) tell({ t: 'view', file }); },
     // Tapping Toad: carry on after an interruption, or stop it talking.
     tap() {
       if (!live) return;

@@ -26,6 +26,7 @@ const BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1';
 const BRIDGE_PORT = Number.parseInt(process.env.BRIDGE_PORT || '3456', 10);
 const BRIDGE_SHARED_SECRET = process.env.BRIDGE_SHARED_SECRET || '';
 const STATE_DB_PATH = process.env.STATE_DB_PATH || '/root/n8n-server/state.db';
+const BACKUP_DIR = process.env.BACKUP_DIR || '/root/n8n-backups';
 const WORKSPACE_DIR = path.resolve(process.env.WORKSPACE_DIR || '/root/n8n-server/workspace');
 const EXTRACT_SCRIPT = process.env.EXTRACT_SCRIPT || '/root/n8n-server/extract-file.py';
 const N8N_REPLY_WEBHOOK_URL =
@@ -203,6 +204,9 @@ const STARTER_SKILLS = [
   },
 ];
 
+const { eraseBridge } = require('./erase.js');
+const { checkOutgoing, refusal } = require('./outgoing.js');
+
 fs.mkdirSync(path.dirname(STATE_DB_PATH), { recursive: true });
 const db = new DatabaseSync(STATE_DB_PATH);
 db.exec(`
@@ -347,6 +351,17 @@ db.exec(`
   );
 `);
 
+// Columns added after the first release.
+for (const [table, column, type] of [
+  ['pending_approvals', 'check_json', "TEXT NOT NULL DEFAULT '{}'"], // what the safety checks found
+  ['assistant_reminders', 'month_day', 'INTEGER NOT NULL DEFAULT 0'], // monthly: the day asked for, so the 31st survives February
+]) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+
+// A check cut short by a restart never finishes.
+db.exec(`UPDATE pending_approvals SET check_json = replace(check_json, '"verdict":"checking"', '"verdict":"unknown"') WHERE check_json LIKE '%checking%'`);
+
 for (const sub of ['uploads', 'inbox', 'uni', 'research']) {
   fs.mkdirSync(path.join(WORKSPACE_DIR, sub), { recursive: true });
 }
@@ -482,20 +497,21 @@ const stmtFindRepeatedAppMessage = db.prepare(`
 const stmtSetAppMessageFiles = db.prepare('UPDATE app_messages SET files_json = ? WHERE id = ?');
 const stmtMarkAppMessageDelivered = db.prepare('UPDATE app_messages SET delivered = 1 WHERE id = ?');
 const stmtPruneAppMessages = db.prepare(
-  'DELETE FROM app_messages WHERE id <= (SELECT max(id) FROM app_messages) - 500'
+  'DELETE FROM app_messages WHERE id <= (SELECT max(id) FROM app_messages) - 20000'
 );
 const stmtGetAppMessages = db.prepare('SELECT * FROM app_messages ORDER BY id DESC LIMIT 100');
 const stmtLastAppMessage = db.prepare(
   "SELECT id, created_at FROM app_messages WHERE role = ? AND kind = 'chat' ORDER BY id DESC LIMIT 1"
 );
+const stmtSetApprovalCheck = db.prepare('UPDATE pending_approvals SET check_json = ? WHERE id = ?');
 const stmtUpdateApprovalMsgId = db.prepare(
   'UPDATE pending_approvals SET discord_message_id = ?, updated_at = ? WHERE id = ?'
 );
 
 const stmtInsertReminder = db.prepare(`
   INSERT INTO assistant_reminders (
-    channel_id, title, message, due_at, recurrence, skill_name, urgent, status, created_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
+    channel_id, title, message, due_at, recurrence, skill_name, urgent, status, created_at, month_day
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
 `);
 const stmtGetActiveReminders = db.prepare(
   "SELECT * FROM assistant_reminders WHERE status = 'active' ORDER BY due_at ASC LIMIT 50"
@@ -813,25 +829,43 @@ function parseFlexibleDueAtPkt(rawInput) {
   return null;
 }
 
-function computeNextRecurrence(dueIso, recurrence) {
-  const rec = String(recurrence || 'once').trim().toLowerCase();
-  const baseMs = Math.max(Date.parse(dueIso) || Date.now(), Date.now());
-  if (rec === 'daily') {
-    return new Date(baseMs + 24 * 60 * 60 * 1000).toISOString();
-  }
-  if (rec === 'weekly') {
-    return new Date(baseMs + 7 * 24 * 60 * 60 * 1000).toISOString();
-  }
-  if (rec === 'weekdays') {
-    let nextMs = baseMs + 24 * 60 * 60 * 1000;
-    for (let i = 0; i < 4; i += 1) {
-      const pktDay = new Date(nextMs + 5 * 60 * 60 * 1000).getUTCDay();
-      if (pktDay !== 0 && pktDay !== 6) break;
-      nextMs += 24 * 60 * 60 * 1000;
+const RECURRENCES = ['once', 'daily', 'weekdays', 'weekly', 'monthly'];
+const cleanRecurrence = (raw) => {
+  const rec = String(raw || 'once').trim().toLowerCase();
+  return RECURRENCES.includes(rec) ? rec : 'once';
+};
+const pktDayOfMonth = (iso) => new Date(Date.parse(iso) + 5 * 60 * 60 * 1000).getUTCDate();
+
+// The next time after now, counted from when it was due, so a late run never moves the time of day.
+function computeNextRecurrence(dueIso, recurrence, monthDay = 0, nowMs = Date.now()) {
+  const rec = cleanRecurrence(recurrence);
+  if (rec === 'once') return null;
+  const day = 24 * 60 * 60 * 1000;
+  const shift = 5 * 60 * 60 * 1000;
+  const dueMs = Date.parse(dueIso) || nowMs;
+  if (rec === 'monthly') {
+    const pkt = new Date(dueMs + shift);
+    const wanted = monthDay || pkt.getUTCDate();
+    for (let i = 1; ; i += 1) {
+      const last = new Date(Date.UTC(pkt.getUTCFullYear(), pkt.getUTCMonth() + i + 1, 0)).getUTCDate();
+      const next = Date.UTC(pkt.getUTCFullYear(), pkt.getUTCMonth() + i, Math.min(wanted, last), pkt.getUTCHours(), pkt.getUTCMinutes(), pkt.getUTCSeconds()) - shift;
+      if (next > nowMs) return new Date(next).toISOString();
     }
-    return new Date(nextMs).toISOString();
   }
-  return null;
+  const step = rec === 'weekly' ? 7 * day : day;
+  let next = dueMs + step * Math.max(1, Math.floor((nowMs - dueMs) / step) + 1);
+  while (rec === 'weekdays' && [0, 6].includes(new Date(next + shift).getUTCDay())) next += day;
+  return new Date(next).toISOString();
+}
+
+// The one way a reminder is added. Returns its number.
+function addReminder({ channelId, title, message, dueIso, recurrence, skillName = '', urgent = false }) {
+  const rec = cleanRecurrence(recurrence);
+  const info = stmtInsertReminder.run(
+    String(channelId || resolveChannelIdByRole('assistant') || ''), title.slice(0, 140), (message || title).slice(0, 600),
+    dueIso, rec, skillName, urgent ? 1 : 0, nowIso(), rec === 'monthly' ? pktDayOfMonth(dueIso) : 0
+  );
+  return Number(info.lastInsertRowid);
 }
 
 // { dir, name } for a real file in the workspace, or null.
@@ -907,6 +941,7 @@ function getAppState() {
       title: a.title,
       summary: a.summary,
       payload: parseJsonSafe(a.payload_json),
+      check: parseJsonSafe(a.check_json),
       status: a.status,
       created_at: a.created_at,
     })),
@@ -922,7 +957,7 @@ function getAppState() {
         skill_name: r.skill_name,
       })),
       skills: ctx.skills.map(({ name, description, enabled }) => ({ name, description, enabled })),
-      settings: { quiet_hours: ctx.quiet_hours },
+      settings: { quiet_hours: ctx.quiet_hours, paused: ctx.paused },
       model: label(ctx.active_model_profile),
       models: Object.values(MODEL_PROFILES).map(label),
     },
@@ -973,6 +1008,7 @@ function getDuetContext() {
     reminders,
     quiet_hours: settings.quiet_hours || '23:00-07:00',
     in_quiet_hours: isInQuietHoursPkt(settings.quiet_hours || '23:00-07:00'),
+    paused: settings.paused === '1',
     active_model_profile: activeProfile,
     onboarding_active: settings.onboarding_active === '1',
   };
@@ -1049,10 +1085,10 @@ function applyDuetMemoryUpdates(body = {}) {
   }
 
   if (body.set_settings && typeof body.set_settings === 'object') {
-    const allowedSettings = new Set(['model_profile', 'onboarding_active', 'quiet_hours']);
+    const allowedSettings = new Set(['model_profile', 'onboarding_active', 'quiet_hours', 'paused']);
     for (const [k, v] of Object.entries(body.set_settings)) {
       if (allowedSettings.has(k)) {
-        const val = k === 'model_profile' ? resolveModelProfile(v).id : String(v ?? '').trim();
+        const val = k === 'model_profile' ? resolveModelProfile(v).id : k === 'paused' ? (v === true || v === '1' ? '1' : '0') : String(v ?? '').trim();
         stmtUpsertSetting.run(k, val, ts);
         saved.push(`setting:${k}`);
       }
@@ -1065,14 +1101,11 @@ function applyDuetMemoryUpdates(body = {}) {
     const dueIso = parseFlexibleDueAtPkt(rem.due_at || rem.when || '');
     const title = String(rem.title || rem.message || '').trim().slice(0, 140);
     const msg = String(rem.message || rem.title || '').trim().slice(0, 600);
-    const recRaw = String(rem.recurrence || 'once').trim().toLowerCase();
-    const rec = ['once', 'daily', 'weekdays', 'weekly'].includes(recRaw) ? recRaw : 'once';
-    const skillName = slugifySkillName(rem.skill_name || '');
-    const urgent = rem.urgent ? 1 : 0;
     if (dueIso && title) {
-      const targetCh = String(rem.channel_id || resolveChannelIdByRole('assistant') || '');
-      const res = stmtInsertReminder.run(targetCh, title, msg || title, dueIso, rec, skillName, urgent, ts);
-      saved.push(`reminder:#${res.lastInsertRowid}`);
+      const id = addReminder({
+        channelId: rem.channel_id, title, message: msg, dueIso, recurrence: rem.recurrence, skillName: slugifySkillName(rem.skill_name || ''), urgent: rem.urgent,
+      });
+      saved.push(`reminder:#${id}`);
     }
   }
 
@@ -1091,7 +1124,7 @@ function buildRemindersEmbed(ctx) {
       : ['No active reminders or scheduled skill jobs yet.'];
 
   return buildEmbed({
-    title: `⏰ Active Reminders & Scheduled Jobs (${list.length})`,
+    title: `⏰ Active Reminders & Scheduled Jobs (${list.length})${ctx.paused ? ' • ⏸️ Paused' : ''}`,
     description: lines.join('\n\n').slice(0, 3900),
     fields: [
       {
@@ -1157,6 +1190,35 @@ function getApprovalOverflowText(approval) {
   return text.length <= 950 ? '' : text;
 }
 
+function describeCheck(check) {
+  if (check.verdict === 'match') return `✅ Matches what you asked${check.reason ? `: ${check.reason}` : ''}`;
+  if (check.verdict === 'mismatch') return `⚠️ May not be what you asked${check.reason ? `: ${check.reason}` : ''}`;
+  if (check.verdict === 'unknown') return "Couldn't be checked. Read it carefully before you approve.";
+  return check.verdict === 'checking' ? 'Checking it against your request…' : '';
+}
+
+// Compares the action with what the user asked for, then adds the result to the card.
+async function checkApproval(id, request) {
+  let result = { verdict: 'unknown', reason: '' };
+  const approval = stmtGetApprovalById.get(id);
+  try {
+    const res = await fetch(`${AGENT_URL}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Bridge-Secret': BRIDGE_SHARED_SECRET },
+      body: JSON.stringify({ request, action_type: approval.action_type, payload: parseJsonSafe(approval.payload_json) }),
+      signal: AbortSignal.timeout(75000),
+    });
+    const data = await res.json();
+    if (res.ok && ['match', 'mismatch'].includes(data.verdict)) result = { verdict: data.verdict, reason: String(data.reason || '').slice(0, 200) };
+  } catch (err) {
+    console.warn('[discord-bridge] Second check failed:', err.message);
+  }
+  stmtSetApprovalCheck.run(JSON.stringify({ ...parseJsonSafe(approval.check_json), ...result }), id);
+  const now = stmtGetApprovalById.get(id);
+  if (now.status !== 'pending') return; // decided meanwhile: that card shows the outcome
+  await editApprovalCard(now, { embeds: [buildApprovalEmbed(now)], components: buildApprovalComponents(id, now.action_type) }).catch(() => {});
+}
+
 function buildApprovalEmbed(approval, overrideTitle = null, overrideColor = null, detailNote = '') {
   const payload = parseJsonSafe(approval.payload_json);
   const fields = [
@@ -1187,6 +1249,12 @@ function buildApprovalEmbed(approval, overrideTitle = null, overrideColor = null
       inline: false,
     });
   }
+  const check = parseJsonSafe(approval.check_json);
+  if (check.private?.length) {
+    fields.push({ name: '⚠️ Private details', value: `This mentions ${check.private.join(' and ')}. Send it only if you want them to know.`, inline: false });
+  }
+  const verdict = describeCheck(check);
+  if (verdict) fields.push({ name: 'Second check', value: verdict, inline: false });
   if (detailNote) {
     fields.push({ name: 'Result', value: String(detailNote).slice(0, 1000), inline: false });
   }
@@ -1265,6 +1333,12 @@ async function resolveApproval(approvalId, action, show = null) {
   const approval = stmtGetApprovalById.get(String(approvalId || ''));
   if (!approval) throw fail('Approval record not found.', 404);
   const isMemory = approval.action_type === 'memory_update';
+  if (action === 'yes' && approval.status === 'pending' && approval.action_type === 'send_email') {
+    // Checked again here, so nothing gets past by reaching the table another way.
+    const { to, subject, body } = parseJsonSafe(approval.payload_json);
+    const { blocked } = checkOutgoing(to, subject, body);
+    if (blocked.length) throw fail(refusal(blocked), 422);
+  }
   const claim = action === 'no' ? 'cancelled' : 'executing';
   if (stmtClaimApproval.run(claim, nowIso(), approval.id).changes !== 1) {
     throw fail(`Already finalized (${stmtGetApprovalById.get(approval.id).status}).`, 409);
@@ -1324,7 +1398,15 @@ async function resolveApproval(approvalId, action, show = null) {
   return { status: stmtGetApprovalById.get(approval.id).status };
 }
 
-async function createApprovalCard({ channelId, actionType, title, summary, payload }) {
+// request: the user's own words, for the second check.
+async function createApprovalCard({ channelId, actionType, title, summary, payload, request = '' }) {
+  let check = {};
+  if (actionType === 'send_email') {
+    const found = checkOutgoing(...Object.values(payload || {}).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))));
+    if (found.blocked.length) throw Object.assign(new Error(refusal(found.blocked)), { statusCode: 422 });
+    check = { private: found.private };
+  }
+  if (actionType !== 'memory_update') check.verdict = String(request || '').trim() ? 'checking' : 'unknown';
   const approvalId = `apr-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
   const ts = nowIso();
   const targetChId = channelId || resolveChannelIdByRole('assistant');
@@ -1351,9 +1433,20 @@ async function createApprovalCard({ channelId, actionType, title, summary, paylo
     ts,
     ts
   );
+  record.check_json = JSON.stringify(check);
+  stmtSetApprovalCheck.run(record.check_json, approvalId);
+  try {
+    return await postApprovalCard(record);
+  } finally {
+    if (check.verdict === 'checking') void checkApproval(approvalId, String(request));
+  }
+}
+
+async function postApprovalCard(record) {
+  const approvalId = record.id;
   // The approval exists either way: without Discord it can still be decided in the app.
   try {
-    const channel = await fetchTextChannel(targetChId, 'assistant');
+    const channel = await fetchTextChannel(record.channel_id, 'assistant');
     const overflowText = getApprovalOverflowText(record);
     const sent = await channel.send({
       embeds: [buildApprovalEmbed(record)],
@@ -2689,7 +2782,7 @@ function buildAgentTaskMessage(task, moved = false) {
     title: `${label} — Task #${task.id}`,
     description: `**${String(task.goal).slice(0, 500)}**\n\n${lines.join('\n').slice(0, 2500)}`,
     fields: task.question && !moved ? [{ name: task.status === 'waiting' ? 'Question' : 'Note', value: String(task.question).slice(0, 1000) }] : [],
-    footer: `Step ${steps.length}/${task.max_steps} • ${task.active_seconds}s of work`,
+    footer: `Step ${task.steps_used ?? steps.length}/${task.max_steps} • ${task.active_seconds}s of work`,
     color: LEVEL_COLORS[color],
   });
   const buttons = [];
@@ -3014,6 +3107,16 @@ async function handleAssistantInteraction(interaction) {
         return true;
       }
 
+      if (action === 'pause' || action === 'resume') {
+        applyDuetMemoryUpdates({ set_settings: { paused: action === 'pause' } });
+        await interaction.reply({
+          content: action === 'pause'
+            ? '⏸️ Paused: morning brief, check-ins, event prep and repeating reminders. Chat, running tasks and one-time reminders carry on.'
+            : '▶️ Background work is on again. Anything missed while paused is skipped.',
+        });
+        return true;
+      }
+
       if (action === 'quiet') {
         const val = whenStr || '23:00-07:00';
         if (val.toLowerCase() !== 'off' && !/^\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}$/.test(val)) {
@@ -3053,12 +3156,11 @@ async function handleAssistantInteraction(interaction) {
         });
         return true;
       }
-      const rec = ['once', 'daily', 'weekdays', 'weekly'].includes(recRaw) ? recRaw : 'once';
+      const rec = cleanRecurrence(recRaw);
       const title = whatStr || `Run skill ${skillRaw}`;
-      const targetCh = ASSISTANT_CHANNEL_ID || interaction.channelId;
-      const info = stmtInsertReminder.run(targetCh, title.slice(0, 140), title.slice(0, 600), dueIso, rec, skillRaw, 0, nowIso());
+      const newId = addReminder({ channelId: ASSISTANT_CHANNEL_ID || interaction.channelId, title, dueIso, recurrence: rec, skillName: skillRaw });
       await interaction.reply({
-        content: `⏰ Scheduled **\`#${info.lastInsertRowid}\`** — **${title}**\nNext run: **${formatPktDateTime(dueIso)}** • Recurrence: \`${rec}\`${skillRaw ? ` • Skill: \`${skillRaw}\`` : ''}`,
+        content: `⏰ Scheduled **\`#${newId}\`** — **${title}**\nNext run: **${formatPktDateTime(dueIso)}** • Recurrence: \`${rec}\`${skillRaw ? ` • Skill: \`${skillRaw}\`` : ''}`,
       });
       return true;
     }
@@ -3203,6 +3305,7 @@ async function handleAssistantInteraction(interaction) {
         title: `Add ${tasks.length} Personal Exams to Google Tasks`,
         summary: 'Confirm to create these exam reminders in your `@default` Google Tasks list.',
         payload: { tasks },
+        request: 'Add every exam from my personal datesheet to my Google Tasks.',
       });
       await interaction.editReply('🔐 Posted an approval card below — review the exam list and tap **✅ Approve & Execute**!');
       return true;
@@ -3882,7 +3985,9 @@ function getAssistantSlashCommands() {
             { name: 'List active reminders', value: 'list' },
             { name: 'Add reminder / scheduled skill', value: 'add' },
             { name: 'Cancel reminder by ID', value: 'cancel' },
-            { name: 'Set quiet hours (PKT)', value: 'quiet' }
+            { name: 'Set quiet hours (PKT)', value: 'quiet' },
+            { name: 'Pause background work', value: 'pause' },
+            { name: 'Resume background work', value: 'resume' }
           )
       )
       .addStringOption((opt) =>
@@ -3906,7 +4011,8 @@ function getAssistantSlashCommands() {
             { name: 'Once', value: 'once' },
             { name: 'Daily', value: 'daily' },
             { name: 'Weekdays (Mon-Fri)', value: 'weekdays' },
-            { name: 'Weekly', value: 'weekly' }
+            { name: 'Weekly', value: 'weekly' },
+            { name: 'Monthly', value: 'monthly' }
           )
       )
       .addStringOption((opt) =>
@@ -4408,6 +4514,27 @@ async function discordMessageId(id) {
   return message?.id || '';
 }
 
+// Every word has to appear. Tasks belong to duet-agent, which shares this database.
+function searchHistory(query) {
+  const words = [...new Set(String(query || '').toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 6);
+  if (words.join('').length < 2) return [];
+  const like = words.map((w) => `%${w.replace(/[\\%_]/g, '\\$&')}%`);
+  const where = (text) => words.map(() => `${text} LIKE ? ESCAPE '\\'`).join(' AND ');
+  // The part around the first match, so a long message still shows why it was found.
+  const part = (text, max = 1200) => {
+    const at = Math.max(0, text.toLowerCase().indexOf(words[0]) - 200);
+    return `${at ? '…' : ''}${text.slice(at, at + max)}${text.length > at + max ? '…' : ''}`;
+  };
+  const messages = db.prepare(`SELECT id, role, kind, title, text, created_at FROM app_messages WHERE ${where("(title || ' ' || text)")} ORDER BY id DESC LIMIT 40`).all(...like)
+    .map((m) => ({ type: 'message', id: m.id, role: m.role, title: m.title, text: part(m.text), at: m.created_at }));
+  let tasks = [];
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'agent_tasks'").get()) {
+    tasks = db.prepare(`SELECT id, goal, status, result, updated_at FROM agent_tasks WHERE ${where("(goal || ' ' || result)")} ORDER BY id DESC LIMIT 15`).all(...like)
+      .map((t) => ({ type: 'task', id: t.id, status: t.status, title: t.goal.slice(0, 300), text: part(t.result), at: t.updated_at }));
+  }
+  return [...messages, ...tasks].sort((a, b) => b.at.localeCompare(a.at));
+}
+
 async function startAppChat({ text, attachments }) {
   const channelId = resolveChannelIdByRole('assistant');
   const files = (Array.isArray(attachments) ? attachments : [])
@@ -4534,6 +4661,18 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/app/state') {
       warmAssistant(); // the app only asks while it's on screen
       return sendJson(res, 200, { ok: true, ...getAppState() });
+    }
+
+    if (req.method === 'GET' && pathname === '/app/search') {
+      return sendJson(res, 200, { ok: true, results: searchHistory(url.searchParams.get('q')) });
+    }
+
+    if (req.method === 'POST' && pathname === '/app/erase') {
+      const body = await readJsonBody(req);
+      if (body.confirm !== 'DELETE') return sendJson(res, 400, { ok: false, error: 'Not confirmed' });
+      if (getAppState().busy) return sendJson(res, 409, { ok: false, error: 'An answer is still being written' });
+      const deleted = eraseBridge(db, { reminders: body.reminders === true, backups: body.backups === true, backupDir: BACKUP_DIR, reseed: seedDuetDefaults });
+      return sendJson(res, 200, { ok: true, deleted });
     }
 
     if (req.method === 'POST' && pathname === '/app/chat') {
@@ -4707,6 +4846,7 @@ const server = http.createServer(async (req, res) => {
         title: body.title || 'Confirm Action',
         summary: body.summary || 'Review and confirm before execution.',
         payload: body.payload || {},
+        request: body.request || '',
       });
       return sendJson(res, 200, { ok: true, ...created });
     }
@@ -4747,7 +4887,13 @@ const server = http.createServer(async (req, res) => {
       const now = nowIso();
       const quietStr = getSettingValue('quiet_hours', '23:00-07:00');
       const inQuiet = isInQuietHoursPkt(quietStr);
-      const rows = stmtGetDueReminders.all(now);
+      const paused = getSettingValue('paused', '0') === '1';
+      const rows = stmtGetDueReminders.all(now).filter((r) => {
+        if (!paused || r.recurrence === 'once') return true;
+        // Paused: this run is skipped, so nothing piles up for later.
+        stmtAdvanceReminder.run(computeNextRecurrence(r.due_at, r.recurrence, r.month_day), r.last_run_at, r.id);
+        return false;
+      });
       const due = rows.filter((r) => !inQuiet || Boolean(r.urgent));
       return sendJson(res, 200, {
         ok: true,
@@ -4775,15 +4921,12 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: 'Valid due_at/when and title are required' });
       }
       const msg = String(body.message || title).trim().slice(0, 600);
-      const recRaw = String(body.recurrence || 'once').trim().toLowerCase();
-      const rec = ['once', 'daily', 'weekdays', 'weekly'].includes(recRaw) ? recRaw : 'once';
-      const skillName = slugifySkillName(body.skill_name || '');
-      const urgent = body.urgent ? 1 : 0;
-      const targetCh = String(body.channel_id || resolveChannelIdByRole('assistant'));
-      const info = stmtInsertReminder.run(targetCh, title, msg, dueIso, rec, skillName, urgent, nowIso());
+      const id = addReminder({
+        channelId: body.channel_id, title, message: msg, dueIso, recurrence: body.recurrence, skillName: slugifySkillName(body.skill_name || ''), urgent: body.urgent,
+      });
       return sendJson(res, 200, {
         ok: true,
-        id: Number(info.lastInsertRowid),
+        id,
         due_at: dueIso,
         due_pkt: formatPktDateTime(dueIso),
       });
@@ -4798,7 +4941,7 @@ const server = http.createServer(async (req, res) => {
       }
       const ts = nowIso();
       if (rem.recurrence && rem.recurrence !== 'once') {
-        const nextDue = computeNextRecurrence(rem.due_at, rem.recurrence);
+        const nextDue = computeNextRecurrence(rem.due_at, rem.recurrence, rem.month_day);
         stmtAdvanceReminder.run(nextDue, ts, remId);
         return sendJson(res, 200, { ok: true, id: remId, status: 'active', next_due_at: nextDue });
       }

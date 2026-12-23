@@ -247,29 +247,32 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
   });
 
   /* State */
-  const known = { bridge: null, agent: null };
-  const todos = { at: 0, busy: false, items: [], error: '' };
+  const known = { bridge: null, agent: null, suggestions: [], files: [] };
+  const todos = { at: 0, busy: false, items: [], ticked: new Map(), error: '' };
   function refreshTodos() {
     if (todos.busy || now() - todos.at < TODOS_MS) return;
     todos.busy = true;
     n8n('/webhook/agent-tools', { method: 'POST', body: { tool: 'list_tasks', args: {} }, timeout: 30000 })
       .then(({ data }) => {
         if (!Array.isArray(data)) throw new Error('no list');
-        todos.items = data.slice(0, 100).map((t) => ({ title: String(t.title || ''), due: String(t.due || ''), notes: String(t.notes || '') }));
+        todos.items = data.slice(0, 100).map((t) => ({ id: String(t.id || ''), title: String(t.title || ''), due: String(t.due || ''), notes: String(t.notes || '') }));
         todos.error = '';
       })
       .catch(() => { todos.error = "Couldn't load your Google Tasks."; })
       .finally(() => Object.assign(todos, { busy: false, at: now() }));
   }
   async function listFiles() {
+    const made = new Map((known.files || []).map((f) => [f.path, f]));
     const lists = await Promise.all(FILE_DIRS.map(async (dir) => {
       const entries = await fs.promises.readdir(path.join(config.workspaceDir, dir), { withFileTypes: true }).catch(() => []);
       return Promise.all(entries.filter((e) => e.isFile() && !e.name.startsWith('.')).map(async (e) => {
         const s = await fs.promises.stat(path.join(config.workspaceDir, dir, e.name)).catch(() => null);
-        return s && { dir, name: e.name, size: s.size, at: s.mtime.toISOString() };
+        const m = made.get(`${dir}/${e.name}`);
+        return s && { dir, name: e.name, size: s.size, at: s.mtime.toISOString(), ...(m ? { editable: m.editable, pinned: m.pinned, versions: m.versions, sources: m.sources } : {}) };
       }));
     }));
-    return lists.flat().filter(Boolean).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 60);
+    const all = lists.flat().filter(Boolean).sort((a, b) => b.at.localeCompare(a.at));
+    return all.filter((f, i) => i < 60 || f.pinned);
   }
   async function readBattery() {
     try {
@@ -282,21 +285,26 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
   }
   async function getState() {
     refreshTodos();
-    const [b, a, files, device] = await Promise.all([
+    const [b, a, s, f, device] = await Promise.all([
       bridge('/app/state', { timeout: 4000 }).catch(() => null),
       agent('/tasks?full=1', { timeout: 4000 }).catch(() => null),
-      listFiles(),
+      agent('/suggestions', { timeout: 4000 }).catch(() => null),
+      agent('/files', { timeout: 4000 }).catch(() => null),
       readBattery(),
     ]);
     // When a part is down, keep showing its last answer; `health` tells the app it's stale.
     if (b) known.bridge = b;
     if (a) known.agent = a;
+    if (s) known.suggestions = s.suggestions;
+    if (f) known.files = f.files;
+    const files = await listFiles();
     const from = known.bridge || {};
     return {
       ok: true,
       busy: Boolean(b && b.busy),
       messages: from.messages || [],
       tasks: known.agent?.tasks || [],
+      suggestions: known.suggestions || [],
       approvals: from.approvals || [],
       memory: from.memory || { profile: {}, rules: [], reminders: [], skills: [], settings: {}, model: null, models: [] },
       files,
@@ -347,6 +355,27 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       if (part.includes(0)) throw fail(415, "This file can't be shown here. Download it instead.");
       const text = new TextDecoder('utf-8').decode(part, { stream: size > TEXT_CAP });
       return sendJson(res, 200, { ok: true, name, text, truncated: size > TEXT_CAP });
+    } finally {
+      await handle.close();
+    }
+  }
+
+  // A web page opens in a locked frame: no scripts, nothing loaded from outside, no access to Toad's login.
+  async function sendPage(res, query) {
+    const name = query.get('name') || '';
+    if (!/\.html?$/i.test(name)) throw fail(404, 'Not found.');
+    const { handle, size } = await openWorkspaceFile(query.get('dir') || '', name);
+    try {
+      const buffer = Buffer.alloc(Math.min(size, 2 * 1024 * 1024));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+        'X-Frame-Options': 'SAMEORIGIN',
+        'X-DNS-Prefetch-Control': 'off',
+        'Cache-Control': 'no-store',
+      });
+      res.end(buffer.subarray(0, bytesRead));
     } finally {
       await handle.close();
     }
@@ -413,10 +442,11 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       out.add_rules = body.add_rules.slice(0, 20).map((r) => ({ kind: r?.kind === 'fact' ? 'fact' : 'rule', content: text(r?.content, 800, 'Write something to save.') }));
     }
     if (Array.isArray(body.delete_rule_ids)) out.delete_rule_ids = body.delete_rule_ids.filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, 100);
-    const { model_profile: model, quiet_hours: quiet } = body.set_settings || {};
+    const { model_profile: model, quiet_hours: quiet, paused } = body.set_settings || {};
     const settings = {};
     if (typeof model === 'string' && /^[a-z-]{1,40}$/.test(model)) settings.model_profile = model;
     if (typeof quiet === 'string' && /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(quiet)) settings.quiet_hours = quiet;
+    if (typeof paused === 'boolean') settings.paused = paused;
     if (Object.keys(settings).length) out.set_settings = settings;
     if (!Object.keys(out).length) throw fail(400, 'There was nothing to save.');
     return out;
@@ -443,6 +473,16 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
     if (read && pathname === '/api/state') lastSeen.set(session.key, now());
     if (read && pathname === '/api/push') return sendJson(res, 200, { ok: true, key: push.publicKey, on: push.has(session.key) });
     if (read && pathname === '/api/state') return sendTagged(req, res, JSON.stringify(await getState()), 'application/json; charset=utf-8');
+    if (read && pathname === '/api/search') {
+      const { results } = await bridge(`/app/search?q=${encodeURIComponent(String(query.get('q') || '').slice(0, 100))}`, { timeout: 8000 });
+      return sendJson(res, 200, { ok: true, results });
+    }
+    // A file made here is shown from its content, so Word, Excel and slides can be read in the app too.
+    if (read && pathname === '/api/preview') {
+      const { kind, markdown } = await agent(`/files/preview?path=${encodeURIComponent(`${query.get('dir')}/${query.get('name')}`)}`, { timeout: 8000, messages: { 404: "This file can't be shown here. Download it instead." } });
+      return sendJson(res, 200, { ok: true, kind, text: markdown, md: true });
+    }
+    if (read && pathname === '/api/page') return sendPage(res, query);
     if (read && pathname === '/api/file') return sendFile(res, query);
     if (read) throw fail(404, 'Not found.');
 
@@ -524,14 +564,36 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       const { id, ahead } = await agent('/tasks', { method: 'POST', body: { goal: text(body.goal, 2000, 'Say what Toad should do.') } });
       return sendJson(res, 200, { ok: true, id, ahead });
     }
-    const task = pathname.match(/^\/api\/tasks\/(\d{1,12})\/(stop|resume|answer)$/);
+    const task = pathname.match(/^\/api\/tasks\/(\d{1,12})\/(stop|resume|answer|steer)$/);
     if (task) {
       const [, id, action] = task;
       await agent(`/tasks/${id}/${action}`, {
         method: 'POST',
-        body: action === 'answer' ? { text: text(body.text, 4000, 'Write an answer first.') } : {},
-        messages: { 404: "That task isn't there any more.", 409: action === 'answer' ? "That task isn't waiting for an answer." : `That task can't be ${action === 'stop' ? 'stopped' : 'resumed'} now.` },
+        body: ['answer', 'steer'].includes(action) ? { text: text(body.text, 4000, 'Write something first.') } : {},
+        messages: { 404: "That task isn't there any more.", 409: action === 'steer' ? 'Too many tasks are open. Stop one first.' : action === 'answer' ? "That task isn't waiting for an answer." : `That task can't be ${action === 'stop' ? 'stopped' : 'resumed'} now.` },
       });
+      return sendJson(res, 200, { ok: true });
+    }
+    const filed = pathname.match(/^\/api\/files\/(pin|undo)$/);
+    if (filed) {
+      const rel = `${text(body.dir, 20, 'Choose a file.')}/${text(body.name, 200, 'Choose a file.')}`;
+      await agent(`/files/${filed[1]}`, { method: 'POST', body: { path: rel, ...(filed[1] === 'pin' ? { on: body.on === true } : {}) }, timeout: 70000, messages: { 404: "That file isn't there any more.", 409: 'There is nothing left to undo.' } });
+      return sendJson(res, 200, { ok: true });
+    }
+    // Ticks a Google Task off, or puts it back.
+    const todo = pathname.match(/^\/api\/todos\/([\w-]{1,200})\/(done|undo)$/);
+    if (todo) {
+      const [, id, action] = todo;
+      const { ok, error } = await n8n('/webhook/agent-tools', { method: 'POST', body: { tool: action === 'done' ? 'complete_task' : 'reopen_task', args: { id } }, timeout: 30000 });
+      if (!ok) {
+        log.warn(`[toad-app] ${error}`);
+        throw fail(502, "Google Tasks didn't take that. Try again.");
+      }
+      // Shown right away, before Google's list is read again.
+      const item = todos.items.find((t) => t.id === id) || todos.ticked.get(id);
+      if (item) todos.ticked.set(id, item);
+      todos.items = [...todos.items.filter((t) => t.id !== id), ...(action === 'undo' && item ? [item] : [])];
+      todos.at = 0;
       return sendJson(res, 200, { ok: true });
     }
     const approval = pathname.match(/^\/api\/approvals\/([\w-]{1,64})$/);
@@ -541,7 +603,7 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
         method: 'POST',
         body: { action: body.action },
         timeout: 45000,
-        messages: { 404: "That request isn't there any more.", 409: 'This was already decided.' },
+        messages: { 404: "That request isn't there any more.", 409: 'This was already decided.', 422: 'This holds a password, card or ID number, so Toad won’t send it.' },
       });
       return sendJson(res, 200, { ok: true, status });
     }
@@ -552,6 +614,32 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
     const reminder = pathname.match(/^\/api\/reminders\/(\d{1,12})\/cancel$/);
     if (reminder) {
       await bridge(`/app/reminders/${reminder[1]}/cancel`, { method: 'POST', body: {}, messages: { 404: "That reminder isn't there any more." } });
+      return sendJson(res, 200, { ok: true });
+    }
+    const suggestion = pathname.match(/^\/api\/suggestions\/(\d{1,12})\/(start|later|dismiss)$/);
+    if (suggestion) {
+      const { task_id: id } = await agent(`/suggestions/${suggestion[1]}/${suggestion[2]}`, {
+        method: 'POST',
+        body: {},
+        messages: { 404: "That suggestion isn't there any more.", 409: 'That was already decided, or too many tasks are open.' },
+      });
+      return sendJson(res, 200, { ok: true, ...(id ? { id } : {}) });
+    }
+    // Deletes chat, tasks, suggestions, memory and files. Safe to repeat if one part fails.
+    if (pathname === '/api/erase') {
+      if (body.confirm !== 'DELETE') throw fail(400, 'Type DELETE to confirm.');
+      const state = await bridge('/app/state', { timeout: 8000 });
+      if (state.busy) throw fail(409, 'Toad is still answering. Try again in a moment.');
+      const a = await agent('/erase', { method: 'POST', body: { confirm: 'DELETE' }, timeout: 90000 });
+      const b = await bridge('/app/erase', { method: 'POST', body: { confirm: 'DELETE', reminders: body.reminders === true, backups: body.backups === true }, timeout: 30000, messages: { 409: 'Your tasks and files are deleted, but Toad is still answering. Try again in a moment for the rest.' } });
+      push.forget();
+      known.bridge = known.agent = null;
+      known.suggestions = [];
+      known.files = [];
+      return sendJson(res, 200, { ok: true, deleted: { ...a.deleted, ...b.deleted } });
+    }
+    if (pathname === '/api/run' && body.what === 'checkin') {
+      await agent('/checkin', { method: 'POST', body: {} });
       return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/run') {
