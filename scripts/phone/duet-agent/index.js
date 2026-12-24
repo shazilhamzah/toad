@@ -26,7 +26,15 @@ const MAKE_SCRIPT = process.env.MAKE_SCRIPT || '/root/n8n-server/make-file.py';
 const DOC_PYTHON = process.env.DOC_PYTHON || '/root/n8n-server/doc-venv/bin/python3';
 const READ_CHUNK = 12000;
 
-const pool = createPool();
+let saveMemory = () => false; // the owner's setting, once the database is open
+const pool = createPool({ allowed: () => !saveMemory() });
+// Whether the AI answers at all, for the bridge's watch. Being stopped, or trying a tool it may not use, isn't a fault.
+let aiFails = 0;
+const askOnce = pool.askOnce;
+pool.askOnce = (prompt, options) => askOnce(prompt, options).then((r) => { aiFails = 0; return r; }, (err) => {
+  if (err.code !== 'NATIVE_TOOL' && !options?.signal?.aborted) aiFails += 1;
+  throw err;
+});
 const askModel = (prompt, options) => pool.askOnce(prompt, options);
 
 async function callJson(url, body, { signal, timeoutMs }) {
@@ -38,12 +46,29 @@ async function callJson(url, body, { signal, timeoutMs }) {
   });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data || data.ok === false) {
-    throw new Error(String(data?.error || data?.message || `HTTP ${res.status}`).slice(0, 500));
+    // logged: the app has the message, only Discord couldn't be reached.
+    throw Object.assign(new Error(String(data?.error || data?.message || `HTTP ${res.status}`).slice(0, 500)), { logged: data?.logged === true });
   }
   return data;
 }
 const bridge = (route, body) => callJson(`${BRIDGE_URL}${route}`, body, { timeoutMs: 20000 });
-const n8n = async (tool, args, signal) => (await callJson(TOOLS_URL, { tool, args }, { signal, timeoutMs: 60000 })).data;
+// Tasks and calendars are read through the bridge, which keeps everything that shows them the same.
+const lists = new Map(); // task id -> the Google list it is in
+const n8n = async (tool, args, signal) => {
+  if (tool === 'list_tasks') {
+    const { tasks } = await callJson(`${BRIDGE_URL}/tasks?age=20`, null, { signal, timeoutMs: 60000 });
+    lists.clear();
+    tasks.forEach((t) => lists.set(t.id, t.list));
+    return tasks.map(({ list, list_name: name, ...t }) => ({ ...t, ...(name ? { list: name } : {}) }));
+  }
+  if (tool === 'get_calendar') return (await callJson(`${BRIDGE_URL}/calendar`, args, { signal, timeoutMs: 60000 })).events;
+  const list = lists.get(args?.id);
+  const { data } = await callJson(TOOLS_URL, { tool, args: list ? { ...args, list } : args }, { signal, timeoutMs: 60000 });
+  if (/^(create|update|complete|reopen)_task$/.test(tool)) {
+    await bridge('/tasks/changed', { id: args.id, ...(tool === 'complete_task' ? { done: true } : tool === 'reopen_task' ? { done: false } : {}) }).catch(() => {}); // it notices by itself within minutes
+  }
+  return data;
+};
 
 function createFiles(root, extract, docs) {
   const cache = new Map();
@@ -144,7 +169,7 @@ function createServer(agent, models = pool, { checkin, mail, docs } = {}) {
     };
     try {
       const { pathname, searchParams } = new URL(req.url, 'http://localhost');
-      if (req.method === 'GET' && pathname === '/healthz') return send(200, { ok: true });
+      if (req.method === 'GET' && pathname === '/healthz') return send(200, { ok: true, ai_failing: aiFails >= 3 });
       if (!authorized(req)) return send(401, { ok: false, error: 'Unauthorized' });
       if (req.method === 'GET' && pathname === '/tasks') return send(200, { ok: true, tasks: searchParams.get('full') === '1' ? agent.listFull() : agent.list() });
       const action = pathname.match(/^\/tasks\/(\d+)\/(stop|resume)$/);
@@ -187,7 +212,7 @@ function createServer(agent, models = pool, { checkin, mail, docs } = {}) {
       if (req.method === 'POST' && pathname === '/review') return send(200, { ok: true, ...(await review(models.askOnce, await readBody(req))) });
       // Check-ins. /brief is asked by WF12 and /related by WF14.
       if (req.method === 'GET' && pathname === '/suggestions') return send(200, { ok: true, suggestions: checkin.list() });
-      const decided = pathname.match(/^\/suggestions\/(\d+)\/(start|later|dismiss)$/);
+      const decided = pathname.match(/^\/suggestions\/(\d+)\/(start|later|dismiss|reopen)$/);
       if (req.method === 'POST' && decided) return send(200, { ok: true, ...(await checkin.act(decided[1], decided[2])) });
       if (req.method === 'POST' && pathname === '/checkin') {
         runCheckin(checkin.checkin);
@@ -228,7 +253,7 @@ function createServer(agent, models = pool, { checkin, mail, docs } = {}) {
 
 // Runs in the background. Only counts are logged, never what an email said.
 const runCheckin = (run) => run()
-  .then((r) => r && console.log(`[duet-agent] check-in: ${r.added} new, ${r.urgent} urgent${r.missing.length ? `, could not read ${r.missing.join(', ')}` : ''}`))
+  .then((r) => r && console.log(`[duet-agent] check-in: ${r.added} new, ${r.urgent} urgent, ${r.settled} settled${r.missing.length ? `, could not read ${r.missing.join(', ')}` : ''}`))
   .catch((err) => console.warn(`[duet-agent] check-in failed: ${err.message}`));
 
 if (require.main === module) {
@@ -238,6 +263,14 @@ if (require.main === module) {
   }
   const db = new DatabaseSync(DB_PATH);
   db.exec('PRAGMA secure_delete = ON'); // deleted text is overwritten on disk
+  // The bridge owns this table and creates it, so it may not be there on the very first start.
+  saveMemory = () => {
+    try {
+      return db.prepare("SELECT value FROM assistant_settings WHERE key = 'save_memory'").get()?.value === '1';
+    } catch {
+      return false;
+    }
+  };
   const mail = createMail({ db, n8n });
   const docs = createDocuments({ db, root: WORKSPACE, script: MAKE_SCRIPT, python: fs.existsSync(DOC_PYTHON) ? DOC_PYTHON : 'python3' });
   const agent = createAgent({
@@ -267,4 +300,4 @@ if (require.main === module) {
   setInterval(() => agent.retryDeliveries().catch(() => {}), 60000);
 }
 
-module.exports = { askModel, createFiles, createServer };
+module.exports = { askModel, callJson, createFiles, createServer };

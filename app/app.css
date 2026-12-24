@@ -74,7 +74,7 @@ button:active,.p:active,summary:active{opacity:.72;transition-duration:.08s}
 /* contain: a change inside one of these never lays out or repaints the rest. No paint on what grows or casts past its edge. */
 #root{contain:strict;position:fixed;inset:0;overflow:hidden;background:var(--under);transform-origin:50% 0;will-change:transform}
 #drawer{contain:strict;position:absolute;inset:0 auto 0 0;width:min(83vw,358px);padding:calc(var(--top) + 26px) 9px var(--bot);display:flex;flex-direction:column}
-#app{contain:strict;position:absolute;inset:0 0 0 var(--side);background:var(--bg);overflow:hidden;transform-origin:0 50%;touch-action:pan-y;will-change:transform}
+#app{contain:strict;position:absolute;inset:0 0 0 var(--side);background:var(--bg);overflow:hidden;overflow:clip;transform-origin:0 50%;touch-action:pan-y;will-change:transform}
 #shade{position:absolute;inset:0;z-index:60;pointer-events:none;background:var(--deep);opacity:0;will-change:opacity}
 #dim{position:absolute;inset:0;z-index:28;pointer-events:none;background:#000;opacity:0;will-change:opacity}
 #base,#base>.page{position:absolute;inset:0}
@@ -96,6 +96,14 @@ button:active,.p:active,summary:active{opacity:.72;transition-duration:.08s}
 #who{contain:layout style;position:absolute;left:50%;top:-6px;margin-left:-32px;width:64px;height:64px;border-radius:50%;transition:var(--press),visibility 0s .3s}
 #who.off{opacity:0;visibility:hidden}
 #who:not(.off){transition-delay:0s}
+/* The name of a channel, under Toad. The room below it moves down by as much. */
+#chn{position:absolute;left:50%;top:60px;translate:-50% 0;display:flex;align-items:center;gap:6px;max-width:min(260px,72%);height:30px;padding:0 12px 0 14px;border-radius:15px;font-size:.8125rem;font-weight:540;transition:var(--press),visibility 0s .3s}
+#chn::after{content:"";position:absolute;inset:-5px -8px -9px}
+#chn svg{color:var(--soft)}
+#chn.off{opacity:0;visibility:hidden}#chn:not(.off){transition-delay:0s}
+.page.inch>.scroll{padding-top:calc(var(--top) + 114px)}
+#app.named :is(#status,#off){top:calc(var(--top) + 108px)}
+#menu-b em{position:absolute;top:11px;right:11px;width:9px;height:9px;border-radius:50%;background:var(--coral)}
 #title{transition:opacity .2s}
 #pair,.pill{display:flex;align-items:center;height:48px;border-radius:24px}
 #pair{width:96px;padding:0 6px 0 10px;justify-content:space-between}
@@ -189,7 +197,7 @@ button:active,.p:active,summary:active{opacity:.72;transition-duration:.08s}
 .re::before{content:"";width:9px;height:9px;border:solid var(--dim);border-width:1px 0 0 1px;border-radius:8px 0 0;margin:6px 2px 0 0}
 .think{padding:0 16px;color:var(--dim);animation:breathe 1.6s ease-in-out infinite}
 @keyframes breathe{45%,65%{opacity:var(--lo,.55)}}
-.card{width:100%;padding:18px;border-radius:28px;background:var(--card);display:block}
+.card{width:100%;padding:18px;border-radius:28px;background:var(--card);display:block;overflow-wrap:anywhere}
 .card h3{font-size:.97rem;font-weight:600;line-height:1.35}
 .card h3+p{margin-top:6px}
 .card>.sm:first-child{color:var(--soft)}
@@ -205,6 +213,8 @@ button:active,.p:active,summary:active{opacity:.72;transition-duration:.08s}
 .btn.sq{width:38px;padding:0}
 .btn.ol{background:none;box-shadow:inset 0 0 0 1px light-dark(#0002,#ffffff1f);height:32px;padding:0 13px}
 .acts.w>.btn:not(.sq){flex:1}
+/* A third choice that doesn't compete with the two above it */
+.acts.w>.btn.quiet{flex:1 0 100%;height:34px;margin-bottom:-6px;background:none;color:var(--soft)}
 .letter{margin-top:12px;padding:13px 15px;border-radius:16px;background:light-dark(#fff,#181818)}
 .letter dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 12px;font-size:.8125rem;margin-bottom:10px}
 .letter dt{color:var(--dim)}.letter dd{overflow-wrap:anywhere}
@@ -233,6 +243,8 @@ button:active,.p:active,summary:active{opacity:.72;transition-duration:.08s}
 .t{display:block;font-weight:440;line-height:1.35}
 .s{display:block;font-size:.8125rem;line-height:1.4;color:var(--soft)}
 .one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* A name in Urdu is cut at its own end, but stays next to its icon */
+.one[dir]{text-align:left}
 .fade{white-space:nowrap;overflow:hidden;-webkit-mask-image:linear-gradient(90deg,#000 88%,transparent);mask-image:linear-gradient(90deg,#000 88%,transparent)}
 .tk{align-items:flex-start;gap:4px;position:relative}
 .tk .when{color:var(--dim);font-size:.8125rem;line-height:1.6;padding-left:8px}
@@ -278,6 +290,8 @@ button:active,.p:active,summary:active{opacity:.72;transition-duration:.08s}
 .tt{display:flex;align-items:center;height:40px;margin-bottom:4px}
 .tt h2{font-size:1.0625rem;font-weight:520;flex:1}
 .tt button{width:44px;height:44px;display:grid;place-items:center;color:var(--soft)}.tt button:last-child{margin-right:-11px}
+/* All, Suggested, Scheduled */
+.tt .segs{flex:1;margin:0}.tt:has(.segs){height:48px;gap:4px;margin-bottom:10px}.tt .segs button:is(button){width:auto;height:38px;display:block;margin:0;color:var(--soft)}.tt .segs [aria-pressed=true]{color:var(--ink)}
 #ptr{position:absolute;left:50%;top:calc(var(--top) + 122px);width:56px;height:56px;margin-left:-28px;opacity:0;pointer-events:none;overflow:visible}
 /* A layer as tall as the list, so only while it is pulled */
 #tl[style*=translate]{will-change:transform}
@@ -333,6 +347,7 @@ button.dots{width:44px;height:44px;margin-right:-12px;display:grid;place-items:c
 .screen .veil{height:calc(var(--top) + 74px);background:linear-gradient(var(--bg) 66%,transparent)}
 .screen .f .veil{background:linear-gradient(transparent,var(--bg) 70%);height:calc(var(--bot) + 90px)}
 .big{font-weight:560;font-size:1.5rem;line-height:1.2;text-align:center;margin:0 0 32px;padding-top:36px}
+.about{color:var(--soft);text-align:center;text-wrap:balance;overflow-wrap:anywhere;margin:-22px 0 28px}.big{overflow-wrap:anywhere}
 .pop{animation:pop .22s ease-out}
 .link{display:flex;align-items:center;gap:8px;min-height:44px;color:var(--soft)}
 
@@ -366,6 +381,8 @@ button.dots{width:44px;height:44px;margin-right:-12px;display:grid;place-items:c
 #drawer .lab>button+button{width:44px;height:44px;display:grid;place-items:center;border-radius:50%;margin-right:8px}
 #drawer .sub{padding-left:52px;min-height:42px;color:var(--soft)}#drawer .sub .t{font-weight:400}
 #dl{flex:1}
+#drawer .cut{height:1px;background:var(--line);margin:10px 4px}
+#drawer .idea1{gap:8px;padding-right:4px}#drawer .idea1 .t{overflow-wrap:anywhere}#drawer .idea1 .round{width:38px;height:44px;color:var(--soft)}
 #drawer [data-i]{will-change:opacity}
 
 /* Sheet, menu, toast, splash */
@@ -386,6 +403,10 @@ button.dots{width:44px;height:44px;margin-right:-12px;display:grid;place-items:c
 @keyframes spin{to{transform:rotate(1turn)}}
 .wait{display:block;margin:44px auto;color:var(--dim);animation:tick 1s linear infinite}
 @keyframes tick{0%,12.49%{transform:rotate(0deg)}12.5%,24.99%{transform:rotate(45deg)}25%,37.49%{transform:rotate(90deg)}37.5%,49.99%{transform:rotate(135deg)}50%,62.49%{transform:rotate(180deg)}62.5%,74.99%{transform:rotate(225deg)}75%,87.49%{transform:rotate(270deg)}87.5%,99.99%{transform:rotate(315deg)}to{transform:rotate(315deg)}}
+/* Steps that have not started: a dashed circle each */
+.steps.plan{gap:14px;margin:4px 8px 4px}.steps.plan li{color:var(--ink)}.steps.plan i{flex:none;width:16px;height:16px;margin:2px;border-radius:50%;border:1.5px dashed var(--dim)}.steps.plan li:not(:last-child)::after{bottom:-11px}
+.nc{display:grid;gap:8px;padding:14px 16px;border-radius:20px;background:var(--card)}.nc li{position:relative;padding-left:16px;overflow-wrap:anywhere}.nc li::before{content:"";position:absolute;left:2px;top:calc(.5lh - 2.5px);width:5px;height:5px;border-radius:50%;background:var(--soft)}
+#sbody .sec{margin-bottom:14px}#sbody a.row{color:inherit;text-decoration:none}#sbody .sec .letter{margin-top:0;background:var(--card)}#sbody>.read+.why{margin-top:14px}#sbody .foot{padding:12px 8px 0}
 .read{white-space:pre-line;padding:14px 16px;border-radius:20px;background:var(--card);margin-bottom:6px}
 .view{border-radius:18px;overflow:hidden;background:#fdfcfa;color:#23221f;margin-bottom:14px;color-scheme:light}
 .view .url{display:flex;gap:8px;align-items:center;padding:10px 14px;font-size:.8125rem;color:#5c5b55;border-bottom:1px solid #0001}
@@ -484,3 +505,13 @@ a.round{color:inherit;text-decoration:none}
 @media(prefers-reduced-motion:reduce){:root{--grow:1}*,*::before,*::after{animation-duration:.01s!important;animation-delay:0s!important;animation-iteration-count:1!important;transition:none!important}.doodle g+g{opacity:0}}
 @media(prefers-reduced-transparency:reduce){:root{--glass:var(--raise);--glass2:var(--raise);--lit:color-mix(in srgb,var(--raise) 78%,var(--ink))}.glass{background-color:var(--raise)!important}}
 @media(prefers-contrast:more){:root{--dim:var(--ink);--soft:var(--ink);--line:light-dark(#0008,#fff8)}.b,.card,.mini,#status{box-shadow:inset 0 0 0 1px var(--line)}.work::after{display:none}.typing i{opacity:1}}
+
+/* Budget and other forms */
+.fields{display:grid;gap:14px}.fields .segs{margin:0}.fields label{font-size:.8125rem;color:var(--soft)}.fields .field{margin-top:6px}.fields .two label{min-width:0}
+.field select{flex:1;min-width:0;height:100%;border:0;background:none;color:var(--ink);font:inherit;font-size:1rem;appearance:none;-webkit-appearance:none;outline:0}.field select option{background:light-dark(#fff,#2b2b2a);color:light-dark(#000,#fff)}
+.field input{min-width:0}.field.long{height:auto;border-radius:22px;padding:12px 16px}.field.long textarea{flex:1;height:auto!important;min-height:150px;max-height:40vh;line-height:1.45;color:var(--ink)}
+.sums{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:4px 0 22px}.sums div{padding:12px;border-radius:20px;background:var(--card);min-width:0}.sums b{display:block;font-weight:540;font-size:clamp(.75rem,3.7vw,.9375rem);overflow-wrap:anywhere}
+.cat{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.group .row[disabled]{opacity:.55}
+a.btn{color:inherit;text-decoration:none}
+@media(max-width:359px){#sbody [data-f=newrem] .two{flex-wrap:wrap}#sbody [data-f=newrem] .two>*{flex:1 0 100%}}

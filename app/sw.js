@@ -1,6 +1,7 @@
 /* Keeps a copy of Toad's own files so the app still opens without a connection.
-   The phone's version always wins when it answers. Anything private (/api) is never stored. */
-const CACHE = 'toad-shell-6';
+   The phone's version always wins when it answers. Anything private (/api) is never stored.
+   The number is in app.js and live.js too (SHELL): raise all three together. */
+const CACHE = 'toad-shell-11';
 const FILES = ['./', 'app.css', 'icons.js', 'call.js', 'note.js', 'audio.js', 'live.js', 'app.js', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -31,7 +32,7 @@ self.addEventListener('push', (e) => {
   let n = {};
   try { n = e.data.json(); } catch {}
   // An iPhone takes the permission away if a push ever shows nothing, so this always shows something.
-  const show = self.registration.showNotification(n.title || 'Toad', { body: n.body || '', tag: n.tag || 'toad', icon: 'icon-192.png', badge: 'icon-192.png', data: { open: n.open || 'chat' } });
+  const show = self.registration.showNotification(n.title || 'New message', { body: n.body || '', tag: n.tag || 'toad', icon: 'icon-192.png', badge: 'icon-192.png', data: { open: n.open || 'chat' } });
   const badge = n.badge && self.navigator.setAppBadge ? self.navigator.setAppBadge(n.badge).catch(() => {}) : null;
   e.waitUntil(Promise.all([show, badge]));
 });

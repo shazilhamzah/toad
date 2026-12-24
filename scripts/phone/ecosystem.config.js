@@ -40,12 +40,14 @@ module.exports = {
       name: 'n8n',
       script: 'n8n',
       args: 'start',
-      node_args: '--max-old-space-size=2048',
+      // Less memory: a smaller heap, and none of the n8n parts that no workflow here uses.
+      node_args: '--max-old-space-size=768 --max-semi-space-size=8',
       autorestart: true,
       max_restarts: 10,
       min_uptime: '10s',
       restart_delay: 5000,
       env: {
+        MALLOC_ARENA_MAX: '2',
         ...fileEnv,
         N8N_HOST: '0.0.0.0',
         N8N_PORT: '5678',
@@ -62,6 +64,9 @@ module.exports = {
         EXECUTIONS_DATA_PRUNE: 'true',
         EXECUTIONS_DATA_MAX_AGE: '168',
         N8N_DIAGNOSTICS_ENABLED: 'false',
+        N8N_DISABLED_MODULES:
+          'insights,external-secrets,community-packages,mcp,mcp-discovery,provisioning,source-control,dynamic-credentials,chat-hub,sso-oidc,sso-saml,log-streaming,ldap,quick-connect,workflow-builder,otel,token-exchange,instance-ai,agents,agent-evals,mcp-registry,workflow-reviews,inbox,promotions',
+        N8N_RUNNERS_MAX_OLD_SPACE_SIZE: '256',
         N8N_PERSONALIZATION_ENABLED: 'false',
         PATH: enhancedPath,
       },
@@ -75,6 +80,7 @@ module.exports = {
       min_uptime: '5s',
       restart_delay: 3000,
       env: {
+        MALLOC_ARENA_MAX: '2',
         ...fileEnv,
         BRIDGE_HOST: '127.0.0.1',
         BRIDGE_PORT: '3456',
@@ -91,6 +97,7 @@ module.exports = {
       min_uptime: '20s',
       restart_delay: 5000,
       env: {
+        MALLOC_ARENA_MAX: '2',
         // Only what it needs: no Discord tokens or n8n encryption key.
         AGENT_READ_ONLY: process.env.AGENT_READ_ONLY || fileEnv.AGENT_READ_ONLY || '',
         BRIDGE_SHARED_SECRET: fileEnv.BRIDGE_SHARED_SECRET || '',
@@ -119,6 +126,7 @@ module.exports = {
       min_uptime: '5s',
       restart_delay: 3000,
       env: {
+        MALLOC_ARENA_MAX: '2',
         VOICE_PORT: '3459',
         LD_LIBRARY_PATH: '/root/n8n-server/toad-voice/node_modules/sherpa-onnx-linux-arm64',
         BRIDGE_SHARED_SECRET: fileEnv.BRIDGE_SHARED_SECRET || '',
@@ -135,6 +143,7 @@ module.exports = {
       min_uptime: '10s',
       restart_delay: 5000,
       env: {
+        MALLOC_ARENA_MAX: '2',
         // Listens only on this phone and its Tailscale address, never on Wi-Fi.
         TOAD_PORT: '3458',
         TOAD_HOSTS: fileEnv.TOAD_HOSTS || '127.0.0.1,100.64.0.10',

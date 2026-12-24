@@ -1,0 +1,233 @@
+{
+  "id": "wf-16-google-calendar",
+  "name": "16 - Google Calendar (read only)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## WF16: Google Calendar (`wf-16-google-calendar`)\n\n- `POST /webhook/google-calendar` with `{ start, end }` and `X-Bridge-Secret`. Reads every calendar shown in Google Calendar. Never writes.\n- `discord-bridge` puts these events together with Outlook. While this workflow is off, only Outlook is read.\n- **To turn it on:** enable the Google Calendar API in the Google Cloud project, add a *Google Calendar OAuth2* credential here, choose it in both Google nodes, then publish.",
+        "height": 240,
+        "width": 560,
+        "color": 4
+      },
+      "id": "wf16-notes",
+      "name": "Google Calendar Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "google-calendar",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "wf16-webhook",
+      "name": "Webhook (Google Calendar)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "google-calendar"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "wf16-cfg-secret",
+              "name": "bridge_secret",
+              "value": "CHANGE_ME_BRIDGE_SECRET",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf16-config",
+      "name": "Config (Google Calendar)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "if (String($('Webhook (Google Calendar)').first().json.headers['x-bridge-secret'] || '') !== $('Config (Google Calendar)').first().json.bridge_secret) return [];\nreturn [{ json: { allowed: true } }];"
+      },
+      "id": "wf16-check",
+      "name": "Check Secret",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=50",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "wf16-calendars",
+      "name": "Get Calendars",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        300
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "CONFIGURE_GOOGLE_CALENDAR_CREDENTIAL",
+          "name": "Google Calendar account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nif (!Array.isArray(res.items)) throw new Error('Google returned no calendars');\nreturn res.items.filter((c) => c.selected !== false && !/#(holiday|contacts)@/.test(c.id)).map((c) => ({ json: { id: c.id } }));"
+      },
+      "id": "wf16-each",
+      "name": "Each Calendar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ],
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent($json.id) + '/events?singleEvents=true&orderBy=startTime&maxResults=100&timeZone=Asia%2FKarachi&timeMin=' + encodeURIComponent($('Webhook (Google Calendar)').first().json.body.start) + '&timeMax=' + encodeURIComponent($('Webhook (Google Calendar)').first().json.body.end) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "wf16-events",
+      "name": "Get Events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "CONFIGURE_GOOGLE_CALENDAR_CREDENTIAL",
+          "name": "Google Calendar account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const pages = $input.all().map((i) => i.json || {});\nconst bad = pages.find((p) => !Array.isArray(p.items));\nif (bad) return [{ json: { ok: false, error: `Google Calendar: ${String(bad.error?.message || bad.error || 'no list').slice(0, 200)}` } }];\nconst time = (x) => (x?.dateTime ? String(x.dateTime).slice(0, 16) : `${x?.date || ''}T00:00`);\nconst data = pages.flatMap((p) => p.items).filter((e) => e.status !== 'cancelled' && !(e.attendees || []).some((a) => a.self && a.responseStatus === 'declined')).map((e) => ({\n  subject: String(e.summary || 'Event'), start: time(e.start), end: time(e.end), all_day: Boolean(e.start?.date),\n  location: String(e.location || ''), organizer: String(e.organizer?.displayName || ''), preview: String(e.description || '').replace(/<[^>]+>/g, ' ').slice(0, 300)\n}));\nreturn [{ json: { ok: true, data } }];"
+      },
+      "id": "wf16-format",
+      "name": "Format Events",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook (Google Calendar)": {
+      "main": [
+        [
+          {
+            "node": "Config (Google Calendar)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (Google Calendar)": {
+      "main": [
+        [
+          {
+            "node": "Check Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Secret": {
+      "main": [
+        [
+          {
+            "node": "Get Calendars",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Calendars": {
+      "main": [
+        [
+          {
+            "node": "Each Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each Calendar": {
+      "main": [
+        [
+          {
+            "node": "Get Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Events": {
+      "main": [
+        [
+          {
+            "node": "Format Events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "00000000-0000-4000-8000-000000000016",
+  "meta": {
+    "instanceId": "homelab"
+  },
+  "tags": []
+}

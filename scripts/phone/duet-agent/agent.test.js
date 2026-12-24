@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-const { createAgent, parseDecision } = require('./agent.js');
+const { createAgent, parseDecision, TOOLS } = require('./agent.js');
 process.env.BRIDGE_SHARED_SECRET = 'test-secret';
 const { createFiles, createServer } = require('./index.js');
 const { createPool } = require('./warm-agy.js');
@@ -84,7 +84,7 @@ test('an approval card carries the user\'s own words, not the reworded goal', as
   assert.match(t.sent('/discord/assistant-approve')[0].request, /^email ali\n\nAssistant asked: Which Ali\?\nThe user answered: Ali Raza$/);
   t.agent.start({ goal: 'Say yo to B' });
   await t.agent.idle();
-  assert.equal(t.sent('/discord/assistant-approve')[1].request, 'Say yo to B');
+  assert.equal(t.sent('/discord/assistant-approve')[1].request, ''); // nobody's own words, so nothing to agree with
 });
 
 test('a note to a running task replaces the decision being made, and the next step sees it', async () => {
@@ -140,10 +140,10 @@ test('a note answers a waiting task and wakes a paused one', async () => {
 
 test('an event is added only when the second check agrees, and otherwise asks', async () => {
   const add = (over = {}) => say('create_event', { title: 'Dentist', start: '2026-12-28 15:00', end: '2026-12-28 16:00', ...over });
-  const run = async (verdict, first) => {
+  const run = async (verdict, first, more = {}) => {
     let asked = false;
     const t = setup([(p) => { if (/You check actions/.test(p)) return verdict; if (asked) return say('finish', { answer: 'ok' }); asked = true; return first; }]);
-    t.agent.start({ goal: 'Add the dentist on Monday at 3', request: 'dentist monday 3 to 4' });
+    t.agent.start({ goal: 'Add the dentist on Monday at 3', request: 'dentist monday 3 to 4', ...more });
     await t.agent.idle();
     return t;
   };
@@ -152,12 +152,68 @@ test('an event is added only when the second check agrees, and otherwise asks', 
   for (const verdict of ['{"verdict":"mismatch","reason":"Other day"}', 'nonsense', new Error('down')]) {
     const t = await run(verdict, add());
     assert.equal(t.calls.n8n.length, 0);
-    assert.equal(t.sent('/discord/assistant-approve')[0].action_type, 'create_event');
+    const [card] = t.sent('/discord/assistant-approve');
+    assert.equal(card.action_type, 'create_event');
+    // The bridge must not ask again until it hears yes.
+    assert.deepEqual([card.checked, 'outside' in card], [/mismatch/.test(String(verdict)) ? 'mismatch' : 'unknown', false]);
   }
+  // Without the user's own words there is nothing to agree with, whatever the AI says.
+  const blank = await run('{"verdict":"match"}', add(), { request: '' });
+  assert.deepEqual([blank.calls.n8n.length, blank.sent('/discord/assistant-approve')[0].checked, blank.sent('/discord/assistant-approve')[0].request], [0, 'unknown', '']);
   for (const bad of [{ end: '2026-12-28 14:00' }, { start: '2026-02-30 10:00' }, { start: 'tomorrow' }, { end: '2027-02-01 10:00' }]) {
     const t = await run('{"verdict":"match"}', add(bad));
     assert.equal(t.calls.n8n.length + t.sent('/discord/assistant-approve').length, 0, JSON.stringify(bad));
   }
+});
+
+test('a file in the chat, or an earlier doubt, never lets an older message approve something', async () => {
+  const add = (notes) => say('create_event', { title: 'Dentist', start: '2026-12-28 15:00', end: '2026-12-28 16:00', notes });
+  const run = async (first, verdicts, more) => {
+    const replies = [...first, say('finish', { answer: 'ok' })];
+    const asked = [];
+    const t = setup([(p) => { if (!/You check actions/.test(p)) return replies.shift(); asked.push(p); return verdicts(p); }]);
+    t.agent.start({ goal: 'Do what they asked', ...more });
+    await t.agent.idle();
+    return { t, asked, cards: t.sent('/discord/assistant-approve') };
+  };
+  const old = { request: 'Add everything in my list\nwhat does this file say?', own: 'what does this file say?' };
+  const asks = (p) => (/Add everything/.test(p) ? '{"verdict":"match"}' : '{"verdict":"mismatch"}');
+  let r = await run([add('')], asks, { ...old, from_files: true });
+  assert.deepEqual([r.t.calls.n8n.length, r.cards.length, r.cards[0].from_files, r.cards[0].own], [0, 1, true, old.own]);
+  const tasks = Array.from({ length: 12 }, (_, i) => ({ title: `Task ${i}` }));
+  r = await run([say('create_tasks', { tasks })], asks, { ...old, from_files: true });
+  assert.deepEqual([r.cards[0].from_files, r.cards[0].own, r.cards[0].request], [true, old.own, old.request]);
+  r = await run([say('create_tasks', { tasks })], asks, { request: 'add these' });
+  assert.deepEqual([r.cards[0].from_files, 'own' in r.cards[0]], [false, false]);
+  // The same event with a space added isn't checked again until it passes.
+  let n = 0;
+  r = await run([add(''), add(' x')], () => (n++ ? '{"verdict":"match"}' : '{"verdict":"mismatch"}'), { request: 'dentist' });
+  assert.deepEqual([r.t.calls.n8n.length, r.asked.length, r.cards.map((c) => c.checked).join()], [0, 1, 'mismatch,unknown']);
+});
+
+test('a task started from someone else\'s text always asks, also after it is continued', async () => {
+  const add = (title) => say('create_event', { title, start: '2026-12-28 15:00', end: '2026-12-28 16:00' });
+  const db = new DatabaseSync(':memory:');
+  setup(['x'], { db });
+  for (const col of ['outside', 'own_words', 'file_text']) db.exec(`ALTER TABLE agent_tasks DROP COLUMN ${col}`); // an older database
+  const replies = [add('Lab fee'), say('finish', { answer: 'ok' }), add('Lab fee 2'), say('finish', { answer: 'ok' })];
+  const t = setup([(p) => (/You check actions/.test(p) ? '{"verdict":"match"}' : replies.shift())], { db });
+  t.agent.start({ goal: 'Reply to Ali', request: 'Reply to Ali. Add the lab fee', from_files: true, outside: true });
+  await t.agent.idle();
+  await t.agent.steer(1, 'And the second one');
+  await t.agent.idle();
+  assert.equal(t.calls.n8n.length, 0);
+  assert.deepEqual(t.sent('/discord/assistant-approve').map((c) => [c.payload.title, c.outside]), [['Lab fee', true], ['Lab fee 2', true]]);
+});
+
+test('an error says when the app already has the message', async () => {
+  const { callJson } = require('./index.js');
+  const server = require('node:http').createServer((req, res) => { res.writeHead(500); res.end(JSON.stringify({ ok: false, error: 'Discord is down', ...(req.url === '/yes' ? { logged: true } : {}) })); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  await assert.rejects(callJson(`${url}/yes`, {}, { timeoutMs: 5000 }), { message: 'Discord is down', logged: true });
+  await assert.rejects(callJson(`${url}/no`, {}, { timeoutMs: 5000 }), { logged: false });
+  server.close();
 });
 
 test('web research uses its own search-only call, keeps personal details out and is limited', async () => {
@@ -188,6 +244,80 @@ test('ticking off, attachments and old chats', async () => {
   assert.deepEqual(t.calls.n8n.filter(([x]) => x !== 'list_tasks'), [['complete_task', { id: 'g1' }], ['uni_attachments', { id: 'e1' }]]);
   assert.deepEqual(t.calls.bridge.filter(([r]) => r.startsWith('/app/search')), [['/app/search?q=a%26b', null]]);
   assert.match(t.calls.prompts.at(-1), /<data-\w+>\n.*old message/);
+});
+
+test('a task is moved, renamed or given a time, together with its university task', async () => {
+  const list = [{ id: 'g1', title: 'Lab evals (6:00 PM)', due: '2026-12-24' }, { id: 'g2', title: 'Buy milk', due: '' }];
+  const go = async (steps, uni = [], verdict = 'match') => {
+    const t = setup([...steps, say('finish', { answer: 'Done.' })].map((s) => (p) => (p.includes('You check actions') ? JSON.stringify({ verdict }) : s)), {
+      n8n: (tool) => (tool === 'list_tasks' ? list : { id: 'x' }),
+      bridge: (route) => (route === '/uni/open' ? { tasks: uni } : null),
+    });
+    t.agent.start({ goal: 'Move it' });
+    await until(() => ['done', 'failed'].includes(t.task().status));
+    return { t, sent: t.calls.n8n.filter(([x]) => x === 'update_task').map(([, a]) => a) };
+  };
+  // Moving the day keeps the time, and the university task follows.
+  let r = await go([say('update_task', { id: 'g1', due_date: '2026-12-25' })], [{ id: 'u1', google_id: 'g1', time: '18:00' }]);
+  assert.deepEqual(r.sent, [{ id: 'g1', body: { title: 'Lab evals (6:00 PM)', due: '2026-12-25T00:00:00.000Z' } }]);
+  assert.deepEqual(r.t.sent('/discord/uni-task-changed'), [{ id: 'u1', by_user: true, title: 'Lab evals', due_date: '2026-12-25', due_time: '18:00', google_ok: true }]);
+  r = await go([say('update_task', { id: 'g1', time: '19:30' })]);
+  assert.equal(r.sent[0].body.title, 'Lab evals (7:30 PM)');
+  assert.equal(r.t.sent('/discord/uni-task-changed').length, 0);
+  r = await go([say('update_task', { id: 'g1', time: 'none', due_date: 'none', title: 'Evals' })]);
+  assert.deepEqual(r.sent[0].body, { title: 'Evals', due: null });
+  r = await go([say('update_task', { id: 'g2', time: '00:05', notes: 'Two bottles' })]);
+  assert.deepEqual(r.sent[0].body, { title: 'Buy milk (12:05 AM)', due: null, notes: 'Two bottles' });
+  // Nothing to change, a bad day or time, or an unknown task never reaches Google.
+  r = await go([say('update_task', { id: 'g2' }), say('update_task', { id: 'g2', due_date: '2026-02-30' })]);
+  assert.equal(r.sent.length, 0);
+  r = await go([say('update_task', { id: 'g2', time: '7pm' }), say('update_task', { id: 'zz', title: 'x' })]);
+  assert.equal(r.sent.length, 0);
+  // After reading email, a change the user didn't ask for is refused.
+  r = await go([say('search_uni_email', { query: 'evals' }), say('update_task', { id: 'g2', title: 'Pay Ali' })], [], 'mismatch');
+  assert.equal(r.sent.length, 0);
+});
+
+test('the budget is read as it is, for one month or this one', async () => {
+  const t = setup([say('get_budget', { month: 'Nov 2026' }), say('finish', { answer: 'You have Rs 1,200 in cash.' })], { bridge: (route) => (route.startsWith('/budget/text') ? { text: 'Cash: Rs 1,200' } : null) });
+  t.agent.start({ goal: 'How much cash did I have in November?' });
+  await until(() => t.task().status === 'done');
+  assert.ok(t.calls.bridge.some(([route]) => route === '/budget/text?month=Nov%202026'));
+  assert.match(t.calls.prompts[1], /Cash: Rs 1,200/);
+});
+
+test('budget changes go on one card, and look-alikes are asked about first', async () => {
+  const changes = [{ do: 'remove', id: 'Dec 2026/t28/ab12cd' }];
+  const go = async (replies, { similar = [], error } = {}) => {
+    const t = setup([say('find_budget_entries', { query: '3000' }), ...replies], {
+      bridge: (route) => {
+        if (route.startsWith('/budget/entries')) return { text: '- [Dec 2026/t28/ab12cd] Rs 3,000 moved' };
+        if (route !== '/budget/plan') return null;
+        if (error) throw new Error(error);
+        return { lines: ['Remove Rs 3,000 moved from Savings / Investment to Online Wallets, “0000”'], notes: [], similar, balances: ['Online Wallets: Rs 4,677 becomes Rs 1,677'], changes };
+      },
+    });
+    t.agent.start({ goal: 'Remove one of the 3000 transfers', request: 'remove one of the 3000 transfers' });
+    await until(() => ['done', 'waiting', 'failed'].includes(t.task().status));
+    return t;
+  };
+  let t = await go([say('change_budget', { changes }), say('finish', { answer: 'Waiting for your yes.' })]);
+  const [card] = t.sent('/discord/assistant-approve');
+  assert.deepEqual([card.action_type, card.payload], ['budget_change', { changes }]);
+  assert.match(t.calls.prompts[2], /NOT done yet[\s\S]*Remove Rs 3,000[\s\S]*becomes Rs 1,677[\s\S]*nothing is written until they say yes/);
+  // Two alike and it isn't clear which: no card, a question instead.
+  const similar = ['Rs 3,000 moved from Savings / Investment to Online Wallets, “TXN0001”'];
+  t = await go([say('change_budget', { changes }), JSON.stringify({ verdict: 'unclear', reason: 'Two look alike' }), say('ask_user', { question: 'TXN0001 or the one from 0000?' })], { similar });
+  assert.equal(t.sent('/discord/assistant-approve').length, 0);
+  assert.match(t.calls.prompts.at(-1), /Other entries look like this one: .*TXN0001.*ask_user/);
+  assert.equal(t.task().status, 'waiting');
+  t = await go([say('change_budget', { changes }), JSON.stringify({ verdict: 'match', reason: 'They said which' }), say('finish', { answer: 'Waiting for your yes.' })], { similar });
+  assert.equal(t.sent('/discord/assistant-approve').length, 1);
+  // What the sheet check refuses never becomes a card.
+  t = await go([say('change_budget', { changes }), say('finish', { answer: 'It is already there.' })], { error: 'The sheet already has Rs 750' });
+  assert.equal(t.sent('/discord/assistant-approve').length, 0);
+  assert.match(t.calls.prompts[2], /already has Rs 750/);
+  assert.doesNotMatch(t.calls.prompts[0], /You have no budget tools|belong to Budget Bot/);
 });
 
 test('files are made and changed through the document store, limited, and attached', async () => {
@@ -257,6 +387,76 @@ test('sources are what the steps really read, not what the answer claims', async
   assert.deepEqual(sourcesOf('research_web', {}, 'Yes. [Node **26**](https://nodejs.org/en). Also https://a.example/b_(c)), http://plain.example, [x](javascript:alert(1)) and https://nodejs.org/en.'), [
     { kind: 'web', title: 'Node 26', url: 'https://nodejs.org/en' }, { kind: 'web', title: 'a.example', url: 'https://a.example/b_(c)' }]);
   assert.deepEqual(sourcesOf('read_outlook_email', {}, { subject: 's', link: 'javascript:alert(1)' })[0].url, '');
+});
+
+test('what could not be checked is told in plain words, by the code as well as the AI', async () => {
+  const mail = { searchOutlook: () => { throw new Error('n8n 502 secret-host'); } };
+  const t = setup([
+    say('search_outlook_email', { query: 'a' }), say('search_uni_email', { query: 'a' }), say('search_uni_email', { query: 'b' }), say('search_outlook_email', { query: 'b' }),
+    say('finish', { answer: 'Due Friday.', not_checked: ['Outlook email', 'the  course\npage.', 'The course page', 7, '', 'x'.repeat(300), 'c', 'd', 'e', 'f'] }),
+    say('finish', { answer: 'All fine.', not_checked: [] }),
+  ], { mail, n8n: (tool, a) => { if (a.query === 'a') throw new Error('down'); return []; } });
+  t.agent.start({ goal: 'g', channel_id: 'toad:3' });
+  await t.agent.idle();
+  const [task] = t.agent.listFull();
+  // Outlook only ever failed; university email worked the second time. The AI's list keeps five at most.
+  assert.deepEqual(task.not_checked, ['Outlook could not be read', 'the course page', 'x'.repeat(160), 'c']);
+  assert.equal(t.sent('/discord/assistant-reply')[0].reply, `Task #1 is done.\n\nDue Friday.\n\nNot checked: Outlook could not be read; the course page; ${'x'.repeat(160)}; c.`);
+  // Continuing starts clean, but the AI still sees what was left out.
+  assert.equal((await t.agent.steer(1, 'Look again')).status, 'running');
+  assert.deepEqual(t.agent.listFull()[0].not_checked, []);
+  await t.agent.idle();
+  assert.match(t.calls.prompts.at(-1), /Due Friday\.\n\nNot checked: Outlook/);
+  assert.deepEqual(t.agent.listFull()[0].not_checked, []);
+  assert.equal(t.sent('/discord/assistant-reply')[1].reply, 'Task #1 is done.\n\nAll fine.');
+});
+
+test('a failed task says what it could not check, and odd lists are ignored', async () => {
+  let n = 0;
+  const bad = setup([() => say('get_calendar', { from: '2026-12-24', to: `2026-12-2${(n += 1) + 4}` })], { n8n: () => { throw new Error('down'); } });
+  bad.agent.start({ goal: 'g' });
+  await bad.agent.idle();
+  assert.equal(bad.task().status, 'failed');
+  assert.deepEqual(bad.agent.listFull()[0].not_checked, ['Your calendar could not be read']);
+  assert.match(bad.sent('/discord/assistant-reply')[0].reply, /\n\nNot checked: Your calendar could not be read\.$/);
+  for (const odd of [undefined, 'Outlook', { a: 1 }, [null, {}, ['x']]]) {
+    // A tool that changes something and failed is not a thing that wasn't checked.
+    const t = setup([say('complete_task', { id: 'nope' }), say('finish', { answer: 'ok', not_checked: odd })]);
+    t.agent.start({ goal: 'g' });
+    await t.agent.idle();
+    assert.deepEqual(t.agent.listFull()[0].not_checked, []);
+    assert.equal(t.sent('/discord/assistant-reply')[0].reply, 'Task #1 is done.\n\nok');
+  }
+  // One email that would not open says nothing about the rest of the inbox.
+  const one = setup([say('read_uni_email', { id: 'e1' }), say('finish', { answer: 'ok', not_checked: ['University email'] })], { n8n: () => { throw new Error('down'); } });
+  one.agent.start({ goal: 'g' });
+  await one.agent.idle();
+  assert.deepEqual(one.agent.listFull()[0].not_checked, ['One university email could not be opened', 'University email']);
+  for (const [name, tool] of Object.entries(TOOLS)) if (tool.run) assert.equal(Boolean(tool.failed), !tool.writes, name);
+});
+
+test('tasks know their topic channel, and older databases get the new column', async () => {
+  const db = new DatabaseSync(':memory:');
+  setup(['x'], { db });
+  db.exec("ALTER TABLE agent_tasks DROP COLUMN not_checked_json; INSERT INTO agent_tasks (goal, status, result, channel_id, created_at, updated_at) VALUES ('old','done','r','123456789','','')");
+  const t = setup([say('finish', { answer: 'ok' })], { db });
+  t.agent.start({ goal: 'g', channel_id: 'toad:12' });
+  t.agent.start({ goal: 'g' });
+  await t.agent.idle();
+  assert.deepEqual(t.agent.listFull().map((x) => [x.ch, x.not_checked]), [['', []], ['12', []], ['', []]]);
+  assert.equal(t.task(2).ch, '12');
+  assert.equal(t.sent('/discord/assistant-reply').find((r) => r.reply.startsWith('Task #2')).channel_id, 'toad:12');
+});
+
+test('an action allowed without asking is told as being checked, not as done', async () => {
+  const tasks = Array.from({ length: 11 }, (_, i) => ({ title: `t${i}` }));
+  for (const auto of [true, false, undefined, 'yes']) {
+    const t = setup([say('create_tasks', { tasks }), say('finish', { answer: 'ok' })], { bridge: (r) => (r === '/discord/assistant-approve' ? { ok: true, auto } : null) });
+    t.agent.start({ goal: 'g' });
+    await t.agent.idle();
+    assert.equal(t.calls.n8n.length, 0); // the bridge does it, never this side
+    assert.match(t.calls.prompts[1], auto === true ? /NOT certain yet\. The user allows this without asking[\s\S]*If the check fails, they get a card/ : /NOT done yet\. An approval card was posted/);
+  }
 });
 
 test('step limit forces a finish', async () => {
@@ -577,6 +777,16 @@ test('a waiting process is ended when unused, skipped when memory is low, and re
   assert.equal(low.pool.warm({ model: 'm' }), false);
   assert.equal(JSON.parse(await low.pool.askOnce('ok', { model: 'm' })).seen, 1);
   await low.cleanup();
+
+  let allowed = true; // "Save memory" switched on while one is waiting
+  const saver = fakeAgy({ allowed: () => allowed });
+  assert.equal(saver.pool.warm({ model: 'm' }), true);
+  await until(() => saver.starts().length === 1);
+  allowed = false;
+  assert.equal(saver.pool.warm({ model: 'm' }), false);
+  await until(() => !saver.pool.waiting && !alive(saver.starts()[0]));
+  assert.equal(JSON.parse(await saver.pool.askOnce('ok', { model: 'm' })).seen, 1);
+  await saver.cleanup();
 
   const broken = fakeAgy();
   broken.pool.warm({ model: 'm' });

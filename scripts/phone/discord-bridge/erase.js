@@ -6,7 +6,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const TABLES = ['app_messages', 'assistant_memory', 'assistant_profile', 'assistant_skills', 'pending_approvals', 'workspace_jobs'];
+const TABLES = ['app_messages', 'assistant_memory', 'assistant_profile', 'assistant_skills', 'pending_approvals', 'workspace_jobs',
+  'assistant_permissions', 'app_channels', 'app_channel_ideas_off'];
 
 function eraseBridge(db, { reminders = false, backups = false, backupDir = '', reseed = () => {} } = {}) {
   db.exec('PRAGMA secure_delete = ON'); // overwrite the text on disk, don't just unlink it

@@ -304,7 +304,8 @@
       "position": [
         2260,
         180
-      ]
+      ],
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
@@ -321,7 +322,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  message_id: $('Final Entry Ready').first().json.message_id,\n  discord_message_id: $('Final Entry Ready').first().json.discord_message_id,\n  status: 'resolved',\n  summary: $('Final Entry Ready').first().json.summary,\n  finalized_json: $('Final Entry Ready').first().json\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  message_id: $('Final Entry Ready').first().json.message_id,\n  discord_message_id: $('Final Entry Ready').first().json.discord_message_id,\n  status: $json.budget_error || $json.error ? 'failed' : 'resolved',\n  error: $json.budget_error || ($json.error ? 'Google Sheets did not confirm it' : ''),\n  summary: $('Final Entry Ready').first().json.summary,\n  finalized_json: $('Final Entry Ready').first().json\n}) }}",
         "options": {}
       },
       "id": "wf5-resolve-success",

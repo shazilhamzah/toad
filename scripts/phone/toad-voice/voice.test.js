@@ -2,10 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const { createCall, FRAME, RATE } = require('./call.js');
 const { createSplitter, judge, pronounce, resembles, sounds, toSpeech } = require('./text.js');
 const { createLine, createVoice } = require('./index.js');
-const { createBrain, buildPrompt } = require('./brain.js');
+const { createBrain, createServices, buildPrompt } = require('./brain.js');
 const { pieces, toPcm } = require('./engine.js');
 
 const quiet = { log() {}, warn() {}, error() {} };
@@ -324,6 +325,64 @@ test('hanging up during an answer stops everything', async () => {
   assert.equal(p.record.reason, 'hung up');
 });
 
+test('hanging up keeps the question: it is still answered, and its task still starts', async () => {
+  let more;
+  const p = await ready({ answers: { 'When is my exam?': (onDelta) => new Promise((done) => { more = () => { onDelta('Let me check that for you. [[task: Find the exam date]]'); done(''); }; }) } });
+  p.say('When is my exam?');
+  await until(() => p.asked.length === 1, 'the question');
+  p.call.end('hung up');
+  assert.deepEqual(p.record.turns.map((t) => t.role), ['assistant', 'user']);
+  assert.notEqual(p.brain.closed, true, 'still answering');
+  more();
+  assert.deepEqual(await p.record.after, [{ role: 'assistant', text: 'Let me check that for you.' }]);
+  assert.deepEqual(p.tasks, ['Find the exam date']);
+  assert.equal(p.brain.closed, true);
+});
+
+test('words said just before hanging up still count, a goodbye does not', async () => {
+  const p = await ready({ answers: { 'Add milk to my list.': 'Sure. [[task: Add milk]]' } });
+  p.call.hear(audio(900, code('Add milk to my list.')));
+  p.call.end('hung up');
+  assert.deepEqual((await p.record.after).map((t) => t.text), ['Add milk to my list.', 'Sure.']);
+  assert.deepEqual(p.tasks, ['Add milk']);
+  assert.match(p.asked[0].note, /hung up/);
+
+  const q = await ready({});
+  q.call.hear(audio(900, code('Okay, thank you, bye.')));
+  q.call.end('hung up');
+  assert.deepEqual(await q.record.after, []);
+  assert.equal(q.asked.length, 0);
+  // Hanging up in silence leaves nothing open.
+  const r = await ready({});
+  r.call.end('hung up');
+  assert.equal(r.record.after, null);
+  assert.equal(r.brain.closed, true);
+});
+
+test('an answer that was cut off by hanging up is kept whole, and a failed one is admitted', async () => {
+  const p = await ready({ answers: { 'Go.': 'One thing. Two things. Three things.' } });
+  p.say('Go.');
+  await until(() => p.of('said').length > 1, 'the answer');
+  p.call.end('hung up');
+  assert.equal(p.record.turns.at(-1).text, 'One thing. Two things. Three things.');
+
+  let fail;
+  const q = await ready({ answers: { 'Go.': () => new Promise((_, no) => { fail = no; }) } });
+  q.say('Go.');
+  await until(() => q.asked.length === 1, 'the question');
+  q.call.end('the connection was lost');
+  fail(new Error('gone'));
+  assert.match((await q.record.after)[0].text, /Ask me again here/);
+
+  // A restart can't wait for an answer.
+  const r = await ready({ answers: { 'Go.': () => new Promise(() => {}) } });
+  r.say('Go.');
+  await until(() => r.asked.length === 1, 'the question');
+  r.call.end('Toad is restarting');
+  assert.equal(r.record.after, null);
+  assert.equal(r.brain.closed, true);
+});
+
 /* ── Words ── */
 test('what is written becomes something a voice can say', () => {
   assert.equal(toSpeech('**Lab report** is due at 17:05 & it\'s 40% done 🎉'), 'Lab report is due at five oh five PM and it\'s 40 percent done');
@@ -428,8 +487,10 @@ test('over a real socket: login needed, calls survive a drop, end cleanly and ar
   const warm = (secret) => fetch(`http://127.0.0.1:${voice.server.address().port}/warm`, { method: 'POST', headers: { 'X-Bridge-Secret': secret } });
   assert.equal((await warm('wrong')).status, 404);
   assert.equal(warmed, 0);
+  const forNote = await fetch(`http://127.0.0.1:${voice.server.address().port}/warm?for=note`, { method: 'POST', headers: { 'X-Bridge-Secret': 's3cret' } });
+  assert.deepEqual([forNote.status, warmed, brains.length], [202, 1, 0], 'a voice message loads speech, not the assistant');
   assert.equal((await warm('s3cret')).status, 202);
-  assert.equal(warmed, 1);
+  assert.equal(warmed, 2);
   const note = (body, secret = 's3cret') => fetch(`http://127.0.0.1:${voice.server.address().port}/transcribe`, { method: 'POST', headers: { 'X-Bridge-Secret': secret }, body });
   assert.equal((await note(Buffer.alloc(4), 'wrong')).status, 404);
   assert.equal((await note(Buffer.alloc(3))).status, 400);
@@ -544,6 +605,28 @@ test('the conversation is started once, and again with the call so far if it bre
   assert.match(prompts[1], /Them: earlier words[\s\S]*And now\?$/);
   assert.deepEqual(heard, ['Hi.']);
   assert.match(buildPrompt({}), /could not be loaded/);
+  assert.match(buildPrompt({ budget: 'Cash: Rs 1,200' }), /Their budget, from the Budget sheet, in rupees:\nCash: Rs 1,200/);
+  assert.match(buildPrompt({}), /remove something in the budget[^\n]*hand it to your worker[^\n]*A yes on this call doesn't count/);
+});
+
+test('a call knows the main chat only, and a task goes with what the caller said', async () => {
+  const messages = [{ role: 'user', text: 'MAIN question', ch: '' }, { role: 'user', text: 'older bridge' }, ...Array.from({ length: 12 }, (_, i) => ({ role: 'user', text: `Physics ${i}`, ch: '1' }))];
+  const prompt = buildPrompt({ state: { messages } });
+  assert.match(prompt, /MAIN question\n- Them: older bridge/);
+  assert.doesNotMatch(prompt, /Physics/);
+
+  const bodies = [];
+  const server = http.createServer(async (req, res) => { let raw = ''; for await (const c of req) raw += c; bodies.push([req.url, JSON.parse(raw)]); res.end('{"ok":true}'); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const services = createServices({ agentUrl: `http://127.0.0.1:${server.address().port}`, secret: 's' });
+  const turns = [{ role: 'user', text: 'x'.repeat(5000) }, { role: 'assistant', text: 'Shall I add the lab fee too?' }, { role: 'user', text: 'Just the dentist.' }];
+  const brain = createBrain({ pool: {}, services, getTurns: () => turns, log: quiet });
+  await brain.startTask('Add the dentist and the lab fee');
+  server.close();
+  const [[url, body]] = bodies;
+  assert.deepEqual([url, body.goal, body.request.length], ['/tasks', 'Add the dentist and the lab fee', 4000]);
+  assert.match(body.request, /x\nJust the dentist\.$/);
+  assert.doesNotMatch(body.request, /lab fee/);
 });
 
 test('a voice message is cut at quiet moments, with nothing lost', () => {

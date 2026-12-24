@@ -201,7 +201,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  discord_message_id: $('Webhook (Uni Action)').first().json.body.discord_message_id,\n  action: 'complete_task',\n  ok: true,\n  detail: 'Marked completed in Google Tasks!'\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  discord_message_id: $('Webhook (Uni Action)').first().json.body.discord_message_id,\n  action: 'complete_task',\n  ok: !$json.error && $json.status === 'completed',\n  detail: $json.error || $json.status !== 'completed' ? 'Google Tasks did not take it.' : 'Marked completed in Google Tasks!'\n}) }}",
         "options": {}
       },
       "id": "wf10-notify-complete",
@@ -287,7 +287,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({\n  discord_message_id: $('Webhook (Uni Action)').first().json.body.discord_message_id,\n  action: 'draft_reply',\n  ok: true,\n  detail: 'Draft saved in your University Gmail Drafts folder (review before sending).'\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  discord_message_id: $('Webhook (Uni Action)').first().json.body.discord_message_id,\n  action: 'draft_reply',\n  ok: !$json.error && Boolean($json.id),\n  detail: $json.error || !$json.id ? 'Gmail did not save the draft. Try again in a minute.' : 'Draft saved in your University Gmail Drafts folder (review before sending).'\n}) }}",
         "options": {}
       },
       "id": "wf10-notify-draft",

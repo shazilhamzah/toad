@@ -190,73 +190,50 @@
     },
     {
       "parameters": {
-        "resource": "task",
-        "operation": "getAll",
-        "task": "@default",
-        "returnAll": true,
-        "additionalFields": {
-          "showCompleted": false
+        "method": "GET",
+        "url": "={{ $('Config (Briefing)').first().json.bridge_base_url }}/tasks?age=60",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Briefing)').first().json.bridge_secret }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 50000
         }
       },
       "id": "wf12-get-tasks",
       "name": "Get Open Google Tasks",
-      "type": "n8n-nodes-base.googleTasks",
-      "typeVersion": 1,
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
         1300,
         240
       ],
       "continueOnFail": true,
-      "alwaysOutputData": true,
-      "credentials": {
-        "googleTasksOAuth2Api": {
-          "id": "CONFIGURE_TASKS_CREDENTIAL",
-          "name": "Google Tasks account"
-        }
-      }
+      "alwaysOutputData": true
     },
     {
       "parameters": {
-        "method": "GET",
-        "url": "https://graph.microsoft.com/v1.0/me/calendarView",
-        "authentication": "predefinedCredentialType",
-        "nodeCredentialType": "microsoftOutlookOAuth2Api",
-        "sendQuery": true,
-        "queryParameters": {
-          "parameters": [
-            {
-              "name": "startDateTime",
-              "value": "={{ $now.setZone('Asia/Karachi').startOf('day').toUTC().toISO() }}"
-            },
-            {
-              "name": "endDateTime",
-              "value": "={{ $now.setZone('Asia/Karachi').endOf('day').toUTC().toISO() }}"
-            },
-            {
-              "name": "$orderby",
-              "value": "start/dateTime"
-            },
-            {
-              "name": "$top",
-              "value": "50"
-            },
-            {
-              "name": "$select",
-              "value": "id,subject,start,end,isAllDay,location,organizer,bodyPreview"
-            }
-          ]
-        },
+        "method": "POST",
+        "url": "={{ $('Config (Briefing)').first().json.bridge_base_url }}/calendar",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
             {
-              "name": "Prefer",
-              "value": "outlook.timezone=\"UTC\""
+              "name": "X-Bridge-Secret",
+              "value": "={{ $('Config (Briefing)').first().json.bridge_secret }}"
             }
           ]
         },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ start: $now.setZone('Asia/Karachi').startOf('day').toUTC().toISO(), end: $now.setZone('Asia/Karachi').endOf('day').toUTC().toISO() }) }}",
         "options": {
-          "timeout": 15000
+          "timeout": 50000
         }
       },
       "id": "wf12-get-calendar",
@@ -268,17 +245,11 @@
         240
       ],
       "continueOnFail": true,
-      "alwaysOutputData": true,
-      "credentials": {
-        "microsoftOutlookOAuth2Api": {
-          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
-          "name": "Microsoft Outlook account"
-        }
-      }
+      "alwaysOutputData": true
     },
     {
       "parameters": {
-        "jsCode": "const cfg = $('Config (Briefing)').first().json || {};\nconst ctx = $('GET Duet Context').first().json || {};\n// Paused in Settings: only the 08:00 run is skipped. Run it by hand and it still works.\nif (ctx.paused && $('Daily 08:00 AM').isExecuted) return [];\n\n// What needs you, from email and the calendar. If this fails, the brief goes out without it.\nlet found = [];\ntry {\n  const res = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'http://127.0.0.1:3457/brief',\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n    body: {},\n    json: true,\n    timeout: 200000\n  });\n  if (Array.isArray(res?.fields)) found = res.fields;\n} catch (_) {}\nconst rulesText = (Array.isArray(ctx.rules) ? ctx.rules : []).map((r) => `- ${r.content}`).join('\\n').slice(0, 2000);\nconst profile = (ctx.profile && typeof ctx.profile === 'object') ? ctx.profile : {};\nconst reminders = Array.isArray(ctx.reminders) ? ctx.reminders : [];\n\nconst pkt = new Date(Date.now() + 5 * 60 * 60 * 1000);\nconst DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\nconst pad2 = (n) => String(n).padStart(2, '0');\nconst todayIso = `${pkt.getUTCFullYear()}-${pad2(pkt.getUTCMonth() + 1)}-${pad2(pkt.getUTCDate())}`;\nconst plus7 = new Date(pkt.getTime() + 7 * 24 * 60 * 60 * 1000);\nconst plus7Iso = `${plus7.getUTCFullYear()}-${pad2(plus7.getUTCMonth() + 1)}-${pad2(plus7.getUTCDate())}`;\nconst dateLabel = `${DAYS[pkt.getUTCDay()]}, ${MONTHS[pkt.getUTCMonth()]} ${pkt.getUTCDate()}, ${pkt.getUTCFullYear()}`;\n\n// Tasks\nconst rawTasks = $('Get Open Google Tasks').all();\nconst tasks = rawTasks.map((it) => it.json || {}).filter((t) => t && t.title && !t.error);\nconst overdue = [];\nconst dueToday = [];\nconst upcoming = [];\nconst unscheduled = [];\nfor (const t of tasks) {\n  const due = t.due ? String(t.due).slice(0, 10) : '';\n  if (!due) unscheduled.push(t.title);\n  else if (due < todayIso) overdue.push(`• ${t.title} (was ${due})`);\n  else if (due === todayIso) dueToday.push(`• ${t.title}`);\n  else if (due <= plus7Iso) upcoming.push(`• ${t.title} (${due})`);\n}\nconst taskLines = [];\nif (overdue.length > 0) taskLines.push(`Overdue (${overdue.length}):\\n${overdue.slice(0, 5).join('\\n')}`);\nif (dueToday.length > 0) taskLines.push(`Due today (${dueToday.length}):\\n${dueToday.slice(0, 5).join('\\n')}`);\nif (upcoming.length > 0) taskLines.push(`Next 7 days (${upcoming.length}):\\n${upcoming.slice(0, 5).join('\\n')}`);\nif (taskLines.length === 0) {\n  taskLines.push(unscheduled.length > 0 ? `Nothing is due in the next 7 days. ${unscheduled.length} open task${unscheduled.length === 1 ? ' has' : 's have'} no due date.` : 'No open tasks are due.');\n}\n\n// Today's Calendar Events\nconst calendarItems = $('Get Outlook Calendar Events').all().map((i) => i.json || {});\nconst calendarOk = calendarItems.some((r) => Array.isArray(r.value));\nconst rawEvents = calendarItems.flatMap((r) => (Array.isArray(r.value) ? r.value : [])).filter((e) => e && e.id);\nconst todayEvents = [];\nfor (const ev of rawEvents) {\n  const startRaw = ev.start?.dateTime || ev.start || '';\n  if (!startRaw) continue;\n  const tz = String(ev.start?.timeZone || 'UTC');\n  const startMs = Date.parse(tz === 'UTC' && !/[Z+-]\\d{2}:?\\d{2}$/.test(startRaw) ? `${startRaw}Z` : startRaw);\n  if (!Number.isFinite(startMs)) continue;\n  const evPkt = new Date(startMs + 5 * 60 * 60 * 1000);\n  const evDate = `${evPkt.getUTCFullYear()}-${pad2(evPkt.getUTCMonth() + 1)}-${pad2(evPkt.getUTCDate())}`;\n  if (evDate === todayIso) {\n    const hm = `${pad2(evPkt.getUTCHours())}:${pad2(evPkt.getUTCMinutes())}`;\n    todayEvents.push(`• ${ev.isAllDay ? 'All day' : hm}, ${ev.subject || 'Event'}${ev.location?.displayName ? ` (${ev.location.displayName})` : ''}`);\n  }\n}\n\n// Today's Reminders\nconst todayReminders = reminders\n  .filter((r) => String(r.due_pkt || '').startsWith(todayIso) || r.recurrence === 'daily')\n  .slice(0, 5)\n  .map((r) => `• ${r.title} (${r.due_pkt})`);\n\nconst hasAlerts = overdue.length > 0;\nconst descriptionParts = ['Good morning. Here is what your day looks like.'];\n\nconst baseFields = [\n  ...found,\n  { name: 'Tasks', value: taskLines.join('\\n\\n').slice(0, 1020), inline: false },\n  ...(todayEvents.length > 0 ? [{ name: 'Today\\'s calendar (Pakistan time)', value: todayEvents.join('\\n').slice(0, 1020), inline: false }] : calendarOk ? [] : [{ name: 'Today\\'s calendar (Pakistan time)', value: 'I couldn\\'t read your Outlook calendar.', inline: false }]),\n  ...(todayReminders.length > 0 ? [{ name: 'Today\\'s reminders', value: todayReminders.join('\\n').slice(0, 1020), inline: false }] : []),\n];\n\nreturn [{\n  json: {\n    system_prompt: 'You write the \"Today\\'s focus\" part of a morning brief, like a calm, helpful person texting. In one to three short, plain sentences, say the one thing to focus on today (concrete, tied directly to the user\\'s goals, deadlines, or calendar), then one quick tip or reminder. Keep the ENTIRE response under 60 words. No greeting, emojis, headings, bold text or lists. Follow the user\\'s rules.',\n    user_prompt: [\n      `Date: ${dateLabel}`,\n      `User Rules:\\n${rulesText || '(none)'}`,\n      `User Goals: ${profile.goals || '(not set yet — suggest running /onboard)'}`,\n      `User Courses: ${profile.courses || '(not set)'}`,\n      `User Topics: ${profile.topics || '(not set)'}`,\n      `Tasks Summary: ${taskLines.join(' | ').slice(0, 800)}`,\n      `Today Calendar (PKT): ${todayEvents.join(' | ') || (calendarOk ? 'None' : 'Unavailable')}`\n    ].join('\\n'),\n    expect_json: false,\n    model: 'gemini-4-hydrogen-low',\n    effort: 'low',\n    timeout_sec: 45,\n    _brief: {\n      channel_role: 'assistant',\n      title: `Morning brief for ${dateLabel}`,\n      level: hasAlerts ? 'warning' : 'info',\n      description: descriptionParts.join('\\n\\n'),\n      fields: baseFields\n    }\n  }\n}];"
+        "jsCode": "const cfg = $('Config (Briefing)').first().json || {};\nconst ctx = $('GET Duet Context').first().json || {};\n// Paused in Settings: only the 08:00 run is skipped. Run it by hand and it still works.\nif (ctx.paused && $('Daily 08:00 AM').isExecuted) return [];\n\n// What needs you, from email and the calendar. If this fails, the brief goes out without it.\nlet found = [];\ntry {\n  const res = await this.helpers.httpRequest({\n    method: 'POST',\n    url: 'http://127.0.0.1:3457/brief',\n    headers: { 'X-Bridge-Secret': cfg.bridge_secret, 'Content-Type': 'application/json' },\n    body: {},\n    json: true,\n    timeout: 200000\n  });\n  if (Array.isArray(res?.fields)) found = res.fields;\n} catch (_) {}\nconst rulesText = (Array.isArray(ctx.rules) ? ctx.rules : []).map((r) => `- ${r.content}`).join('\\n').slice(0, 2000);\nconst profile = (ctx.profile && typeof ctx.profile === 'object') ? ctx.profile : {};\nconst reminders = Array.isArray(ctx.reminders) ? ctx.reminders : [];\n\nconst pkt = new Date(Date.now() + 5 * 60 * 60 * 1000);\nconst DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\nconst pad2 = (n) => String(n).padStart(2, '0');\nconst todayIso = `${pkt.getUTCFullYear()}-${pad2(pkt.getUTCMonth() + 1)}-${pad2(pkt.getUTCDate())}`;\nconst plus7 = new Date(pkt.getTime() + 7 * 24 * 60 * 60 * 1000);\nconst plus7Iso = `${plus7.getUTCFullYear()}-${pad2(plus7.getUTCMonth() + 1)}-${pad2(plus7.getUTCDate())}`;\nconst dateLabel = `${DAYS[pkt.getUTCDay()]}, ${MONTHS[pkt.getUTCMonth()]} ${pkt.getUTCDate()}, ${pkt.getUTCFullYear()}`;\n\n// Tasks\nconst rawTasks = $('Get Open Google Tasks').all();\nconst tasksOk = rawTasks.some((it) => Array.isArray(it.json?.tasks));\nconst tasks = rawTasks.flatMap((it) => it.json?.tasks || []).filter((t) => t && t.title);\nconst overdue = [];\nconst dueToday = [];\nconst upcoming = [];\nconst unscheduled = [];\nfor (const t of tasks) {\n  const due = t.due ? String(t.due).slice(0, 10) : '';\n  if (!due) unscheduled.push(t.title);\n  else if (due < todayIso) overdue.push(`• ${t.title} (was ${due})`);\n  else if (due === todayIso) dueToday.push(`• ${t.title}`);\n  else if (due <= plus7Iso) upcoming.push(`• ${t.title} (${due})`);\n}\nconst taskLines = [];\nif (overdue.length > 0) taskLines.push(`Overdue (${overdue.length}):\\n${overdue.slice(0, 5).join('\\n')}`);\nif (dueToday.length > 0) taskLines.push(`Due today (${dueToday.length}):\\n${dueToday.slice(0, 5).join('\\n')}`);\nif (upcoming.length > 0) taskLines.push(`Next 7 days (${upcoming.length}):\\n${upcoming.slice(0, 5).join('\\n')}`);\nif (!tasksOk) {\n  taskLines.push('I couldn\\'t read your Google Tasks.');\n} else if (taskLines.length === 0) {\n  taskLines.push(unscheduled.length > 0 ? `Nothing is due in the next 7 days. ${unscheduled.length} open task${unscheduled.length === 1 ? ' has' : 's have'} no due date.` : 'No open tasks are due.');\n}\n\n// Today's Calendar Events\nconst calendarItems = $('Get Outlook Calendar Events').all().map((i) => i.json || {});\nconst calendarOk = calendarItems.some((r) => Array.isArray(r.events));\n// Outlook and Google Calendar together, in Pakistan time.\nconst todayEvents = calendarItems.flatMap((r) => r.events || []).filter((e) => String(e.start || '').slice(0, 10) <= todayIso)\n  .map((e) => `• ${e.all_day ? 'All day' : String(e.start).slice(11, 16)}, ${e.subject || 'Event'}${e.location ? ` (${e.location})` : ''}`);\n\n// Today's Reminders\nconst todayReminders = reminders\n  .filter((r) => String(r.due_pkt || '').startsWith(todayIso) || r.recurrence === 'daily')\n  .slice(0, 5)\n  .map((r) => `• ${r.title} (${r.due_pkt})`);\n\nconst hasAlerts = overdue.length > 0;\nconst descriptionParts = ['Good morning. Here is what your day looks like.'];\n\nconst baseFields = [\n  ...found,\n  { name: 'Tasks', value: taskLines.join('\\n\\n').slice(0, 1020), inline: false },\n  ...(todayEvents.length > 0 ? [{ name: 'Today\\'s calendar (Pakistan time)', value: todayEvents.join('\\n').slice(0, 1020), inline: false }] : calendarOk ? [] : [{ name: 'Today\\'s calendar (Pakistan time)', value: 'I couldn\\'t read your calendar.', inline: false }]),\n  ...(todayReminders.length > 0 ? [{ name: 'Today\\'s reminders', value: todayReminders.join('\\n').slice(0, 1020), inline: false }] : []),\n];\n\nreturn [{\n  json: {\n    system_prompt: 'You write the \"Today\\'s focus\" part of a morning brief, like a calm, helpful person texting. In one to three short, plain sentences, say the one thing to focus on today (concrete, tied directly to the user\\'s goals, deadlines, or calendar), then one quick tip or reminder. Keep the ENTIRE response under 60 words. No greeting, emojis, headings, bold text or lists. Follow the user\\'s rules.',\n    user_prompt: [\n      `Date: ${dateLabel}`,\n      `User Rules:\\n${rulesText || '(none)'}`,\n      `User Goals: ${profile.goals || '(not set yet — suggest running /onboard)'}`,\n      `User Courses: ${profile.courses || '(not set)'}`,\n      `User Topics: ${profile.topics || '(not set)'}`,\n      `Tasks Summary: ${taskLines.join(' | ').slice(0, 800)}`,\n      `Today Calendar (PKT): ${todayEvents.join(' | ') || (calendarOk ? 'None' : 'Unavailable')}`\n    ].join('\\n'),\n    expect_json: false,\n    model: 'gemini-4-hydrogen-low',\n    effort: 'low',\n    timeout_sec: 45,\n    _brief: {\n      channel_role: 'assistant',\n      title: `Morning brief for ${dateLabel}`,\n      level: hasAlerts ? 'warning' : 'info',\n      description: descriptionParts.join('\\n\\n'),\n      fields: baseFields\n    }\n  }\n}];"
       },
       "id": "wf12-format-briefing",
       "name": "Prepare Briefing & Focus Prompt",

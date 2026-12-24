@@ -119,10 +119,11 @@ function startSession({ bin, model, effort, tools }) {
 
 function createPool({
   bin = [process.env.AGY_BIN || '/root/.local/bin/agy'],
-  idleMs = 5 * 60 * 1000, // unused this long: end it and free the memory
+  idleMs = 2 * 60 * 1000, // unused this long: end it and free the memory
   maxAgeMs = 20 * 60 * 1000, // replace a waiting process this old, before its login goes stale
   minFreeBytes = 700 * 1024 * 1024,
   freeBytes = os.freemem,
+  allowed = () => true, // false: never keep one waiting ("Save memory" in the app)
 } = {}) {
   // One slot for chat and one for task steps, so an open app and a running task don't evict each other.
   const spares = new Map(); // tools -> { key, session, timer }
@@ -147,6 +148,10 @@ function createPool({
   // Get one process ready for the next caller. Calling it again keeps the waiting one for longer.
   function warm(options) {
     const spec = clean(options);
+    if (!allowed()) {
+      drop(spec.tools);
+      return false;
+    }
     let spare = usable(spec);
     if (!spare) {
       drop(spec.tools);

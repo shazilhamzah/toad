@@ -20,8 +20,8 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## WF3: Budget Sheets Writer & Cleanup (`wf-03-sheets-writer`)\n\nWrites directly into the **Budget** spreadsheet (`CONFIGURE_SPREADSHEET_ID`) using Google Sheets `values:append` (`insertDataOption=OVERWRITE` so side-by-side tables never shift):\n- **Expense**: `'Dec 2026'!A24:F124` (`Date | Category | Paid From | Amount (PKR) | Item | Notes`)\n- **Account Transfer**: `'Dec 2026'!H24:K44` (`From | To | Amount (PKR) | Notes`)\n- **Lending / Borrowing**: `'Lending & Borrowing'!A8:G200` (`Date | Month | Person | Type | Account | Amount (PKR) | Notes`)\n\nThen marks the Outlook email as Read and marks it `processed` in `discord-bridge`.",
-        "height": 260,
+        "content": "## WF3: Budget Sheets Writer & Cleanup (`wf-03-sheets-writer`)\n\nWrites directly into the **Budget** spreadsheet (`CONFIGURE_SPREADSHEET_ID`) using Google Sheets `values:append` (`insertDataOption=OVERWRITE` so side-by-side tables never shift):\n- **Expense**: `'Dec 2026'!A24:F124` (`Date | Category | Paid From | Amount (PKR) | Item | Notes`)\n- **Account Transfer**: `'Dec 2026'!H24:K44` (`From | To | Amount (PKR) | Notes`)\n- **Lending / Borrowing**: `'Lending & Borrowing'!A8:G200` (`Date | Month | Person | Type | Account | Amount (PKR) | Notes`)\n\nThen marks the Outlook email as Read and marks it `processed` in `discord-bridge`.\n\n**One row** (`row_op: change | remove`, from `discord-bridge/budget.js` after the owner's yes): reads the row again and writes only if it still says what was on the card. Cells are emptied, never shifted.",
+        "height": 340,
         "width": 560,
         "color": 3
       },
@@ -31,7 +31,7 @@
       "typeVersion": 1,
       "position": [
         160,
-        -120
+        -200
       ]
     },
     {
@@ -84,7 +84,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const tx = $('Execute Workflow Trigger').first().json || {};\nconst cfg = $('Config (Bridge & Budget Sheet)').first().json || {};\n\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\nconst isoDate = String(tx.date || new Date().toISOString().slice(0, 10)).slice(0, 10);\nconst dParts = isoDate.split('-').map(Number);\nconst dObj = (dParts.length === 3 && dParts[0] && dParts[1] && dParts[2])\n  ? new Date(Date.UTC(dParts[0], dParts[1] - 1, dParts[2]))\n  : new Date();\nconst monthTab = String(tx.month_tab || `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCFullYear()}`);\nconst dateDisplay = String(tx.date_display || `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCDate()}, ${dObj.getUTCFullYear()}`);\n\nconst entryType = String(tx.entry_type || 'expense').toLowerCase();\nlet amountPkr = Number(tx.amount_pkr);\nif (!Number.isFinite(amountPkr)) {\n  const m = String(tx.amount || '').replace(/,/g, '').match(/\\d+(?:\\.\\d+)?/);\n  amountPkr = m ? Number(m[0]) : 0;\n}\n\nconst shouldWrite = !['non_financial', 'spam'].includes(entryType) && amountPkr > 0;\nlet sheetRange = `'${monthTab}'!A24:F124`;\nlet values = [];\n\nif (entryType === 'lending') {\n  sheetRange = `'Lending & Borrowing'!A8:G200`;\n  values = [[\n    dateDisplay,\n    monthTab,\n    String(tx.person || tx.sender || 'Unknown'),\n    String(tx.lending_type || 'Lent'),\n    String(tx.account || 'Current Account'),\n    amountPkr,\n    String(tx.notes || tx.item || tx.summary || '')\n  ]];\n} else if (entryType === 'transfer') {\n  sheetRange = `'${monthTab}'!H24:K44`;\n  values = [[\n    String(tx.from_account || tx.account || 'Current Account'),\n    String(tx.to_account || 'Online Wallets'),\n    amountPkr,\n    String(tx.notes || tx.item || tx.summary || '')\n  ]];\n} else {\n  sheetRange = `'${monthTab}'!A24:F124`;\n  values = [[\n    dateDisplay,\n    String(tx.category || 'Other / Misc'),\n    String(tx.account || 'Current Account'),\n    amountPkr,\n    String(tx.item || tx.summary || tx.sender || 'Expense'),\n    String(tx.notes || '')\n  ]];\n}\n\nconst spreadsheetId = cfg.budget_spreadsheet_id || 'CONFIGURE_SPREADSHEET_ID';\nconst appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetRange)}:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE`;\n\nreturn [{\n  json: {\n    should_write: shouldWrite,\n    entry_type: entryType,\n    sheet_range: sheetRange,\n    append_url: appendUrl,\n    values,\n    message_id: String(tx.message_id || ''),\n    month_tab: monthTab,\n    amount_pkr: amountPkr\n  }\n}];"
+        "jsCode": "const tx = $('Execute Workflow Trigger').first().json || {};\nconst cfg = $('Config (Bridge & Budget Sheet)').first().json || {};\n\nconst MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];\nconst isoDate = String(tx.date || new Date().toISOString().slice(0, 10)).slice(0, 10);\nconst dParts = isoDate.split('-').map(Number);\nconst dObj = (dParts.length === 3 && dParts[0] && dParts[1] && dParts[2])\n  ? new Date(Date.UTC(dParts[0], dParts[1] - 1, dParts[2]))\n  : new Date();\nconst monthTab = String(tx.month_tab || `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCFullYear()}`);\nconst dateDisplay = String(tx.date_display || `${MONTHS[dObj.getUTCMonth()]} ${dObj.getUTCDate()}, ${dObj.getUTCFullYear()}`);\n\n// One exact row to correct or clear. The owner said yes to it, and budget.js in discord-bridge worked it out.\nif (tx.row_op) {\n  const TABLES = {\n    expense: { cols: 'AF', first: 25, last: 124, size: 6 },\n    transfer: { cols: 'HK', first: 25, last: 44, size: 4 },\n    lending: { cols: 'AG', first: 9, last: 200, size: 7 },\n    income: { cols: 'AD', first: 9, last: 12, size: 4 }\n  };\n  const t = TABLES[tx.entry_type];\n  const row = Number(tx.row);\n  const size = t ? t.size : 0;\n  const expected = Array.isArray(tx.expected) ? tx.expected.map((c) => String(c ?? '').trim()) : [];\n  const okMonth = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20\\d\\d$/.test(String(tx.month_tab));\n  const isRemove = tx.row_op === 'remove' && tx.entry_type !== 'income';\n  const isChange = tx.row_op === 'change' && Array.isArray(tx.values) && tx.values.length === size;\n  if (!t || !okMonth || !Number.isInteger(row) || row < t.first || row > t.last || expected.length !== size || !expected.some(Boolean) || !(isRemove || isChange)) {\n    throw new Error('Not a valid row change');\n  }\n  // null leaves a cell as it is, '' empties it.\n  const rowValues = isRemove ? Array(size).fill('') : tx.values.map((v) => (v === undefined ? null : v));\n  // The Month column of the lending log works itself out from the date.\n  if (tx.entry_type === 'lending' && (isRemove || rowValues[0] !== null)) rowValues[1] = `=IF(A${row}=\"\",\"\",TEXT(A${row},\"mmm yyyy\"))`;\n  const tab = tx.entry_type === 'lending' ? 'Lending & Borrowing' : String(tx.month_tab);\n  const range = `'${tab}'!${t.cols[0]}${row}:${t.cols[1]}${row}`;\n  const rowUrl = `https://sheets.googleapis.com/v4/spreadsheets/${cfg.budget_spreadsheet_id}/values/${encodeURIComponent(range)}`;\n  return [{ json: { row_change: true, row_url: rowUrl, sheet_range: range, expected, values: [rowValues] } }];\n}\n\nconst entryType = String(tx.entry_type || 'expense').toLowerCase();\nlet amountPkr = Number(tx.amount_pkr);\nif (!Number.isFinite(amountPkr)) {\n  const m = String(tx.amount || '').replace(/,/g, '').match(/\\d+(?:\\.\\d+)?/);\n  amountPkr = m ? Number(m[0]) : 0;\n}\n\nconst shouldWrite = !['non_financial', 'spam'].includes(entryType) && amountPkr > 0;\nlet sheetRange = `'${monthTab}'!A24:F124`;\nlet values = [];\n\nif (entryType === 'lending') {\n  sheetRange = `'Lending & Borrowing'!A8:G200`;\n  values = [[\n    dateDisplay,\n    monthTab,\n    String(tx.person || tx.sender || 'Unknown'),\n    String(tx.lending_type || 'Lent'),\n    String(tx.account || 'Current Account'),\n    amountPkr,\n    String(tx.notes || tx.item || tx.summary || '')\n  ]];\n} else if (entryType === 'transfer') {\n  sheetRange = `'${monthTab}'!H24:K44`;\n  values = [[\n    String(tx.from_account || tx.account || 'Current Account'),\n    String(tx.to_account || 'Online Wallets'),\n    amountPkr,\n    String(tx.notes || tx.item || tx.summary || '')\n  ]];\n} else {\n  sheetRange = `'${monthTab}'!A24:F124`;\n  values = [[\n    dateDisplay,\n    String(tx.category || 'Other / Misc'),\n    String(tx.account || 'Current Account'),\n    amountPkr,\n    String(tx.item || tx.summary || tx.sender || 'Expense'),\n    String(tx.notes || '')\n  ]];\n}\n\nconst spreadsheetId = cfg.budget_spreadsheet_id || 'CONFIGURE_SPREADSHEET_ID';\nconst appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(sheetRange)}:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE`;\n\nreturn [{\n  json: {\n    row_change: false,\n    should_write: shouldWrite,\n    entry_type: entryType,\n    sheet_range: sheetRange,\n    append_url: appendUrl,\n    values,\n    message_id: String(tx.message_id || ''),\n    month_tab: monthTab,\n    amount_pkr: amountPkr\n  }\n}];"
       },
       "id": "wf3-build-payload",
       "name": "Build Budget Sheet Payload",
@@ -194,7 +194,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"status\": \"processed\",\n  \"metadata\": { \"type\": \"{{ $('Build Budget Sheet Payload').first().json.entry_type.replace(/[^a-z_]/g, '') }}\" }\n}",
+        "jsonBody": "={{ JSON.stringify({\n  status: 'processed',\n  metadata: {\n    type: String($('Build Budget Sheet Payload').first().json.entry_type || '').replace(/[^a-z_]/g, ''),\n    wrote: $('Build Budget Sheet Payload').first().json.should_write === true,\n    entry: Object.fromEntries(['entry_type', 'amount_pkr', 'date', 'category', 'account', 'from_account', 'to_account', 'person', 'lending_type', 'item', 'summary', 'sender', 'action_required'].map((k) => [k, $('Execute Workflow Trigger').first().json[k]]).concat([['amount_pkr', $('Build Budget Sheet Payload').first().json.amount_pkr]]))\n  }\n}) }}",
         "options": {}
       },
       "id": "wf3-mark-processed",
@@ -204,6 +204,166 @@
       "position": [
         1640,
         240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf3-if-row-c",
+              "leftValue": "={{ $json.row_change }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf3-if-row",
+      "name": "IF One Row Changes",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.row_url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 12000
+        }
+      },
+      "id": "wf3-row-read",
+      "name": "Read Row Again (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        480
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CONFIGURE_SHEETS_CREDENTIAL",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Nothing is touched unless the row still says what the owner saw on the card.\nconst p = $('Build Budget Sheet Payload').first().json;\nconst res = $input.first().json || {};\nif (res.error) return [{ json: { row_ok: false, budget_error: 'the row could not be read again, so I left it alone' } }];\nconst now = p.expected.map((_, i) => String(res.values?.[0]?.[i] ?? '').trim());\nconst same = now.every((c, i) => c === p.expected[i]);\nreturn [{ json: same ? { row_ok: true } : { row_ok: false, budget_error: 'that row has changed since you saw it, so I left it alone' } }];"
+      },
+      "id": "wf3-row-check",
+      "name": "Check Row Is The Same",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "wf3-if-row-ok-c",
+              "leftValue": "={{ $json.row_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf3-if-row-ok",
+      "name": "IF Row Is The Same",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1620,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Build Budget Sheet Payload').first().json.row_url }}?valueInputOption=USER_ENTERED",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: $('Build Budget Sheet Payload').first().json.values }) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "options": {
+          "timeout": 12000
+        }
+      },
+      "id": "wf3-row-write",
+      "name": "Write Row (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1860,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "CONFIGURE_SHEETS_CREDENTIAL",
+          "name": "Google Sheets account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json || {};\nreturn [{ json: res.error || !res.updatedRange ? { budget_error: 'Google Sheets did not confirm it' } : { ok: true, sheet_range: res.updatedRange } }];"
+      },
+      "id": "wf3-row-result",
+      "name": "Row Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all();"
+      },
+      "id": "wf3-row-left",
+      "name": "Row Left Alone",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        580
       ]
     }
   ],
@@ -234,7 +394,7 @@
       "main": [
         [
           {
-            "node": "IF Financial Entry",
+            "node": "IF One Row Changes",
             "type": "main",
             "index": 0
           }
@@ -275,6 +435,75 @@
         [
           {
             "node": "Mark Processed (Bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF One Row Changes": {
+      "main": [
+        [
+          {
+            "node": "Read Row Again (API)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF Financial Entry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Row Again (API)": {
+      "main": [
+        [
+          {
+            "node": "Check Row Is The Same",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Row Is The Same": {
+      "main": [
+        [
+          {
+            "node": "IF Row Is The Same",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Row Is The Same": {
+      "main": [
+        [
+          {
+            "node": "Write Row (API)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Row Left Alone",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Row (API)": {
+      "main": [
+        [
+          {
+            "node": "Row Result",
             "type": "main",
             "index": 0
           }

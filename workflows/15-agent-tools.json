@@ -4,7 +4,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## WF15: Agent Tools (`wf-15-agent-tools`)\n\n- Called only by the `duet-agent` service: `POST /webhook/agent-tools` with `{ tool, args }` and `X-Bridge-Secret`.\n- One call runs one tool and returns `{ ok, data }` or `{ ok: false, error }`.\n- Nothing here sends or deletes. Limits and approvals are enforced in `duet-agent/agent.js`.",
+        "content": "## WF15: Agent Tools (`wf-15-agent-tools`)\n\n- Called by `duet-agent` and `discord-bridge`: `POST /webhook/agent-tools` with `{ tool, args }` and `X-Bridge-Secret`.\n- One call runs one tool and returns `{ ok, data }` or `{ ok: false, error }`.\n- Nothing here sends or deletes. Limits and approvals are enforced in `duet-agent/agent.js`.\n- Task lists: `list_tasks` reads every list. The others take `list` (the list id), or use the default one.\n- `add_deadline` and `move_deadline` are only for the university deadlines that `discord-bridge/sync.js` keeps in Outlook. They never have guests.",
         "height": 200,
         "width": 560,
         "color": 6
@@ -514,6 +514,102 @@
               },
               "renameOutput": true,
               "outputKey": "read_drive"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-update_task",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "update_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "update_task"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-get_task",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "get_task",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "get_task"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-add_deadline",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "add_deadline",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "add_deadline"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "wf15-sw-move_deadline",
+                    "leftValue": "={{ String($('Webhook (Agent Tools)').first().json.body.tool || '') }}",
+                    "rightValue": "move_deadline",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "move_deadline"
             }
           ]
         },
@@ -534,7 +630,7 @@
       "parameters": {
         "resource": "task",
         "operation": "getAll",
-        "task": "@default",
+        "task": "={{ $json.id }}",
         "returnAll": true,
         "additionalFields": {
           "showCompleted": false
@@ -612,7 +708,7 @@
             },
             {
               "name": "$select",
-              "value": "subject,start,end,isAllDay,location,organizer,bodyPreview"
+              "value": "subject,start,end,isAllDay,location,organizer,bodyPreview,showAs,categories"
             }
           ]
         },
@@ -730,7 +826,7 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "={{ 'https://graph.microsoft.com/v1.0/me/' + ($('Webhook (Agent Tools)').first().json.body.tool === 'read_outlook_email' ? 'messages/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) + '?$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview,body' : $('Webhook (Agent Tools)').first().json.body.tool === 'search_outlook_email' ? 'messages?$top=20&$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview&$search=' + encodeURIComponent('\"' + String($('Webhook (Agent Tools)').first().json.body.args.query).replace(/[\"\\\\]/g, ' ') + '\"') : 'mailFolders/' + ($('Webhook (Agent Tools)').first().json.body.args.folder === 'sent' ? 'sentitems' : 'inbox') + '/messages?$top=50&$orderby=receivedDateTime%20desc&$select=id,subject,from,toRecipients,receivedDateTime,bodyPreview&$filter=' + encodeURIComponent('receivedDateTime ge ' + new Date($('Webhook (Agent Tools)').first().json.body.args.since).toISOString())) }}",
+        "url": "={{ 'https://graph.microsoft.com/v1.0/me/' + ($('Webhook (Agent Tools)').first().json.body.tool === 'read_outlook_email' ? 'messages/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) + '?$select=id,subject,from,toRecipients,receivedDateTime,webLink,bodyPreview,body' : $('Webhook (Agent Tools)').first().json.body.tool === 'search_outlook_email' ? 'messages?$top=20&$select=id,subject,from,toRecipients,receivedDateTime,webLink,bodyPreview&$search=' + encodeURIComponent('\"' + String($('Webhook (Agent Tools)').first().json.body.args.query).replace(/[\"\\\\]/g, ' ') + '\"') : 'mailFolders/' + ($('Webhook (Agent Tools)').first().json.body.args.folder === 'sent' ? 'sentitems' : 'inbox') + '/messages?$top=50&$orderby=receivedDateTime%20desc&$select=id,subject,from,toRecipients,receivedDateTime,webLink,bodyPreview&$filter=' + encodeURIComponent('receivedDateTime ge ' + new Date($('Webhook (Agent Tools)').first().json.body.args.since).toISOString())) }}",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "microsoftOutlookOAuth2Api",
         "sendHeaders": true,
@@ -797,7 +893,7 @@
       "parameters": {
         "resource": "task",
         "operation": "update",
-        "task": "@default",
+        "task": "={{ $('Webhook (Agent Tools)').first().json.body.args.list || '@default' }}",
         "taskId": "={{ $('Webhook (Agent Tools)').first().json.body.args.id }}",
         "updateFields": {
           "status": "={{ $('Webhook (Agent Tools)').first().json.body.tool === 'complete_task' ? 'completed' : 'needsAction' }}"
@@ -919,7 +1015,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const tool = String($('Webhook (Agent Tools)').first().json.body?.tool || '');\nconst items = $input.all().map((i) => i.json || {});\nconst failed = items.find((j) => j.error);\nif (failed) {\n  const msg = typeof failed.error === 'string' ? failed.error : (failed.error.message || JSON.stringify(failed.error));\n  return [{ json: { ok: false, error: `${tool}: ${String(msg).slice(0, 400)}` } }];\n}\nconst text = (v) => (v && typeof v === 'object' ? String(v.text || v.value?.[0]?.address || '') : String(v || ''));\nconst person = (p) => (p?.emailAddress ? `${p.emailAddress.name || ''} <${p.emailAddress.address || ''}>`.trim() : '');\nconst outlook = (m) => ({\n  id: m.id, from: person(m.from), to: (m.toRecipients || []).slice(0, 5).map(person).join(', '), subject: String(m.subject || ''),\n  date: String(m.receivedDateTime || '').slice(0, 16), snippet: String(m.bodyPreview || '').replace(/\\s+/g, ' ').slice(0, 300)\n});\nlet data;\nif (tool === 'list_tasks') {\n  data = items.filter((t) => t.title).slice(0, 100).map((t) => ({ id: t.id, title: t.title, due: String(t.due || '').slice(0, 10), notes: String(t.notes || '').slice(0, 300) }));\n} else if (tool === 'create_task') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_task: Google returned no task' } }];\n  data = { created: items[0].title };\n} else if (tool === 'complete_task' || tool === 'reopen_task') {\n  if (items[0]?.status !== (tool === 'complete_task' ? 'completed' : 'needsAction')) return [{ json: { ok: false, error: `${tool}: Google did not change the task` } }];\n  data = { title: items[0].title, status: items[0].status };\n} else if (tool === 'create_event') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_event: Outlook returned no event' } }];\n  data = { id: items[0].id, created: items[0].subject };\n} else if (tool === 'search_drive') {\n  if (!Array.isArray(items[0]?.files)) return [{ json: { ok: false, error: 'search_drive: Google returned no list' } }];\n  data = items[0].files.filter((d) => !/^n8n-backup-/.test(d.name)).map((d) => ({ id: d.id, name: d.name, kind: String(d.mimeType || '').split(/[./]/).pop(), date: String(d.modifiedTime || '').slice(0, 10) }));\n} else if (tool === 'read_drive') {\n  data = items[0];\n} else if (tool === 'uni_attachments' || tool === 'outlook_attachments') {\n  data = items[0].files?.length ? items[0] : { files: [], skipped: items[0].skipped || [], note: 'No attachment that can be read' };\n} else if (tool === 'get_calendar') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: 'get_calendar: Outlook returned no list' } }];\n  data = items[0].value.map((e) => ({\n    subject: e.subject, start: String(e.start?.dateTime || '').slice(0, 16), end: String(e.end?.dateTime || '').slice(0, 16), all_day: Boolean(e.isAllDay),\n    location: e.location?.displayName || '', organizer: e.organizer?.emailAddress?.name || '', preview: String(e.bodyPreview || '').slice(0, 300)\n  }));\n} else if (tool === 'search_uni_email') {\n  data = items.filter((m) => m.id).map((m) => ({\n    id: m.id, from: text(m.From || m.from), to: text(m.To || m.to), subject: text(m.Subject || m.subject),\n    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString().slice(0, 16) : text(m.Date || m.date), snippet: String(m.snippet || '').slice(0, 300)\n  }));\n} else if (tool === 'read_uni_email') {\n  const m = items[0] || {};\n  if (!m.id) return [{ json: { ok: false, error: 'read_uni_email: email not found' } }];\n  const html = String(m.html || m.textAsHtml || '').replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ').replace(/<br\\s*\\/?>|<\\/(p|div|tr|li|h\\d)>/gi, '\\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\n  const body = String(m.text || '').trim() || html;\n  data = { id: m.id, from: text(m.from), to: text(m.to), date: String(m.date || ''), subject: String(m.subject || ''), body: body.replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'list_outlook_mail' || tool === 'search_outlook_email') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: `${tool}: Outlook returned no list` } }];\n  data = items[0].value.map(outlook);\n} else if (tool === 'read_outlook_email') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'read_outlook_email: email not found' } }];\n  data = { ...outlook(items[0]), snippet: undefined, body: String(items[0].body?.content || '').replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'save_outlook_draft') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'save_outlook_draft: Outlook returned no draft' } }];\n  data = 'Draft saved in the personal Outlook. Not sent.';\n} else if (tool === 'save_email_draft') {\n  if (!items[0]?.id && !items[0]?.message) return [{ json: { ok: false, error: 'save_email_draft: Gmail returned no draft' } }];\n  data = 'Draft saved in the university Gmail. Not sent.';\n} else {\n  return [{ json: { ok: false, error: `Unknown tool: ${tool.slice(0, 40)}` } }];\n}\nreturn [{ json: { ok: true, data } }];"
+        "jsCode": "const tool = String($('Webhook (Agent Tools)').first().json.body?.tool || '');\nconst items = $input.all().map((i) => i.json || {});\nconst failed = items.find((j) => j.error);\nif (failed) {\n  const msg = typeof failed.error === 'string' ? failed.error : (failed.error.message || JSON.stringify(failed.error));\n  return [{ json: { ok: false, error: `${tool}: ${String(msg).slice(0, 400)}` } }];\n}\nconst text = (v) => (v && typeof v === 'object' ? String(v.text || v.value?.[0]?.address || '') : String(v || ''));\nconst person = (p) => (p?.emailAddress ? `${String(p.emailAddress.name || '').replace(/[<>,;()\"\\\\]+/g, ' ')} <${p.emailAddress.address || ''}>`.trim() : '');\nconst listOf = (t) => (String(t.selfLink || '').match(/\\/lists\\/([^/]+)\\/tasks\\//) || [])[1] || '';\nconst outlook = (m) => ({\n  id: m.id, from: person(m.from), to: (m.toRecipients || []).slice(0, 5).map(person).join(', '), subject: String(m.subject || ''),\n  date: String(m.receivedDateTime || '').slice(0, 16), link: String(m.webLink || ''), snippet: String(m.bodyPreview || '').replace(/\\s+/g, ' ').slice(0, 300)\n});\nlet data;\nif (tool === 'list_tasks') {\n  const lists = $('Each List').all().map((i) => i.json);\n  data = items.filter((t) => t.title).slice(0, 500).map((t) => {\n    const list = listOf(t);\n    // The name only when it isn't the main list.\n    const name = lists.findIndex((l) => l.id === list) > 0 ? lists.find((l) => l.id === list).name : '';\n    return { id: t.id, title: t.title, due: String(t.due || '').slice(0, 10), notes: String(t.notes || '').slice(0, 300), list, ...(name ? { list_name: name } : {}) };\n  });\n} else if (tool === 'get_task') {\n  const t = items[0]?.body || {};\n  if (items[0]?.statusCode === 404 || t.deleted) data = { gone: true };\n  else if (items[0]?.statusCode !== 200 || !t.id) return [{ json: { ok: false, error: `get_task: Google answered ${items[0]?.statusCode || 'nothing'}` } }];\n  else data = { id: t.id, title: String(t.title || ''), due: String(t.due || '').slice(0, 10), status: t.status, list: listOf(t) };\n} else if (tool === 'add_deadline') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'add_deadline: Outlook returned no event' } }];\n  data = { id: items[0].id };\n} else if (tool === 'move_deadline') {\n  if (items[0]?.statusCode === 404) data = { gone: true };\n  else if (items[0]?.statusCode !== 200 || !items[0]?.body?.id) return [{ json: { ok: false, error: `move_deadline: Outlook answered ${items[0]?.statusCode || 'nothing'}` } }];\n  else data = { id: items[0].body.id };\n} else if (tool === 'create_task') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_task: Google returned no task' } }];\n  data = { created: items[0].title, id: items[0].id, list: listOf(items[0]) };\n} else if (tool === 'update_task') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'update_task: Google did not change the task' } }];\n  data = { id: items[0].id, title: items[0].title, due: String(items[0].due || '').slice(0, 10) };\n} else if (tool === 'complete_task' || tool === 'reopen_task') {\n  if (items[0]?.status !== (tool === 'complete_task' ? 'completed' : 'needsAction')) return [{ json: { ok: false, error: `${tool}: Google did not change the task` } }];\n  data = { title: items[0].title, status: items[0].status };\n} else if (tool === 'create_event') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'create_event: Outlook returned no event' } }];\n  data = { id: items[0].id, created: items[0].subject };\n} else if (tool === 'search_drive') {\n  if (!Array.isArray(items[0]?.files)) return [{ json: { ok: false, error: 'search_drive: Google returned no list' } }];\n  data = items[0].files.filter((d) => !/^n8n-backup-/.test(d.name)).map((d) => ({ id: d.id, name: d.name, kind: String(d.mimeType || '').split(/[./]/).pop(), date: String(d.modifiedTime || '').slice(0, 10) }));\n} else if (tool === 'read_drive') {\n  data = items[0];\n} else if (tool === 'uni_attachments' || tool === 'outlook_attachments') {\n  data = items[0].files?.length ? items[0] : { files: [], skipped: items[0].skipped || [], note: 'No attachment that can be read' };\n} else if (tool === 'get_calendar') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: 'get_calendar: Outlook returned no list' } }];\n  data = items[0].value.map((e) => ({\n    subject: e.subject, start: String(e.start?.dateTime || '').slice(0, 16), end: String(e.end?.dateTime || '').slice(0, 16), all_day: Boolean(e.isAllDay),\n    location: e.location?.displayName || '', organizer: e.organizer?.emailAddress?.name || '', preview: String(e.bodyPreview || '').slice(0, 300),\n    ...(e.showAs === 'free' && (e.categories || []).includes('Toad') ? { toad: true } : {})\n  }));\n} else if (tool === 'search_uni_email') {\n  data = items.filter((m) => m.id).map((m) => ({\n    id: m.id, from: text(m.From || m.from), to: text(m.To || m.to), subject: text(m.Subject || m.subject),\n    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString().slice(0, 16) : text(m.Date || m.date), snippet: String(m.snippet || '').slice(0, 300)\n  }));\n} else if (tool === 'read_uni_email') {\n  const m = items[0] || {};\n  if (!m.id) return [{ json: { ok: false, error: 'read_uni_email: email not found' } }];\n  const html = String(m.html || m.textAsHtml || '').replace(/<(style|script)[\\s\\S]*?<\\/\\1>/gi, ' ').replace(/<br\\s*\\/?>|<\\/(p|div|tr|li|h\\d)>/gi, '\\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');\n  const body = String(m.text || '').trim() || html;\n  data = { id: m.id, from: text(m.from), to: text(m.to), date: String(m.date || ''), subject: String(m.subject || ''), body: body.replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'list_outlook_mail' || tool === 'search_outlook_email') {\n  if (!Array.isArray(items[0]?.value)) return [{ json: { ok: false, error: `${tool}: Outlook returned no list` } }];\n  data = items[0].value.map(outlook);\n} else if (tool === 'read_outlook_email') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'read_outlook_email: email not found' } }];\n  data = { ...outlook(items[0]), snippet: undefined, body: String(items[0].body?.content || '').replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n\\n').trim().slice(0, 15000) };\n} else if (tool === 'save_outlook_draft') {\n  if (!items[0]?.id) return [{ json: { ok: false, error: 'save_outlook_draft: Outlook returned no draft' } }];\n  data = 'Draft saved in the personal Outlook. Not sent.';\n} else if (tool === 'save_email_draft') {\n  if (!items[0]?.id && !items[0]?.message) return [{ json: { ok: false, error: 'save_email_draft: Gmail returned no draft' } }];\n  data = 'Draft saved in the university Gmail. Not sent.';\n} else {\n  return [{ json: { ok: false, error: `Unknown tool: ${tool.slice(0, 40)}` } }];\n}\nreturn [{ json: { ok: true, data } }];"
       },
       "id": "wf15-format",
       "name": "Format Result",
@@ -1028,6 +1124,176 @@
         1180,
         1980
       ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://tasks.googleapis.com/tasks/v1/lists/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.list || '@default') + '/tasks/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleTasksOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Webhook (Agent Tools)').first().json.body.args.body) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "wf15-change-task",
+      "name": "Change Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      },
+      "position": [
+        920,
+        2140
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100",
+        "options": {
+          "timeout": 20000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleTasksOAuth2Api"
+      },
+      "id": "wf15-get-lists",
+      "name": "Get Task Lists",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        -260
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per list. A reading without lists is a failure, not an empty to-do list.\nconst res = $input.first().json || {};\nif (!Array.isArray(res.items) || res.items.length === 0) throw new Error('Google Tasks returned no lists');\nreturn res.items.map((l) => ({ json: { id: l.id, name: l.title } }));"
+      },
+      "id": "wf15-each-list",
+      "name": "Each List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        -260
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://tasks.googleapis.com/tasks/v1/lists/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.list || '@default') + '/tasks/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleTasksOAuth2Api"
+      },
+      "id": "wf15-get-task",
+      "name": "Get Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        2300
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleTasksOAuth2Api": {
+          "id": "CONFIGURE_TASKS_CREDENTIAL",
+          "name": "Google Tasks account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/me/events",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Webhook (Agent Tools)').first().json.body.args.body) }}",
+        "options": {
+          "timeout": 20000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api"
+      },
+      "id": "wf15-add-deadline",
+      "name": "Add Deadline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        2460
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'https://graph.microsoft.com/v1.0/me/events/' + encodeURIComponent($('Webhook (Agent Tools)').first().json.body.args.id) }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Webhook (Agent Tools)').first().json.body.args.body) }}",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "microsoftOutlookOAuth2Api"
+      },
+      "id": "wf15-move-deadline",
+      "name": "Move Deadline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        2620
+      ],
+      "continueOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "CONFIGURE_OUTLOOK_CREDENTIAL",
+          "name": "Microsoft Outlook account"
+        }
+      }
     }
   ],
   "connections": {
@@ -1075,7 +1341,7 @@
       "main": [
         [
           {
-            "node": "List Tasks",
+            "node": "Get Task Lists",
             "type": "main",
             "index": 0
           }
@@ -1188,6 +1454,34 @@
         [
           {
             "node": "Get Drive File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Change Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Add Deadline",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Move Deadline",
             "type": "main",
             "index": 0
           }
@@ -1379,6 +1673,79 @@
     },
     "Read Drive File": {
       "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change Task": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Task": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Deadline": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move Deadline": {
+      "main": [
+        [
+          {
+            "node": "Format Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Task Lists": {
+      "main": [
+        [
+          {
+            "node": "Each List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each List": {
+      "main": [
+        [
+          {
+            "node": "List Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Format Result",

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
+const { createWatch } = require('./watch.js');
 const {
   Client,
   GatewayIntentBits,
@@ -48,6 +49,9 @@ const N8N_BACKUP_WEBHOOK_URL =
 const N8N_BRIEFING_WEBHOOK_URL =
   process.env.N8N_BRIEFING_WEBHOOK_URL || 'http://127.0.0.1:5678/webhook/run-briefing';
 const AGENT_URL = process.env.AGENT_URL || 'http://127.0.0.1:3457';
+const VOICE_URL = process.env.VOICE_URL || 'http://127.0.0.1:3459';
+const TOAD_APP_URL = process.env.TOAD_APP_URL || 'http://127.0.0.1:3458';
+const N8N_DB_PATH = process.env.N8N_DB_PATH || '/root/.n8n/database.sqlite';
 const DISCORD_BOT_TOKEN = (process.env.DISCORD_BOT_TOKEN || '').trim();
 const DISCORD_ASSISTANT_BOT_TOKEN = (process.env.DISCORD_ASSISTANT_BOT_TOKEN || '').trim();
 const DEFAULT_CHANNEL_ID = (process.env.DISCORD_CHANNEL_ID || '').trim();
@@ -206,6 +210,10 @@ const STARTER_SKILLS = [
 
 const { eraseBridge } = require('./erase.js');
 const { checkOutgoing, refusal } = require('./outgoing.js');
+const { createBudgetChanges, signature } = require('./budget.js');
+const { createPermissions } = require('./permissions.js');
+const { createChannels } = require('./channels.js');
+const { createSync } = require('./sync.js');
 
 fs.mkdirSync(path.dirname(STATE_DB_PATH), { recursive: true });
 const db = new DatabaseSync(STATE_DB_PATH);
@@ -355,9 +363,15 @@ db.exec(`
 for (const [table, column, type] of [
   ['pending_approvals', 'check_json', "TEXT NOT NULL DEFAULT '{}'"], // what the safety checks found
   ['assistant_reminders', 'month_day', 'INTEGER NOT NULL DEFAULT 0'], // monthly: the day asked for, so the 31st survives February
+  ['app_messages', 'ch', "TEXT NOT NULL DEFAULT ''"], // the topic channel's number, '' for the main chat
+  ['uni_tasks', 'card_id', "TEXT NOT NULL DEFAULT ''"], // its card in Discord. Older rows have the card's number as their own
 ]) {
   if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_app_messages_ch ON app_messages (ch)');
+const channels = createChannels(db);
+const permissions = createPermissions(db, { paused: () => getSettingValue('paused', '0') === '1' });
 
 // A check cut short by a restart never finishes.
 db.exec(`UPDATE pending_approvals SET check_json = replace(check_json, '"verdict":"checking"', '"verdict":"unknown"') WHERE check_json LIKE '%checking%'`);
@@ -418,6 +432,10 @@ const stmtInsertUniTask = db.prepare(`
   ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)
 `);
 const stmtGetUniTaskById = db.prepare('SELECT * FROM uni_tasks WHERE discord_message_id = ?');
+const stmtGetUniTaskByCard = db.prepare('SELECT * FROM uni_tasks WHERE card_id = ? OR discord_message_id = ?');
+const stmtGetUniTaskByEmail = db.prepare("SELECT * FROM uni_tasks WHERE email_id = ? AND email_id <> '' ORDER BY created_at DESC LIMIT 1");
+const stmtSetUniCard = db.prepare('UPDATE uni_tasks SET card_id = ? WHERE discord_message_id = ?');
+const uniCardId = (row) => row.card_id || (row.discord_message_id.startsWith('uni-') ? '' : row.discord_message_id);
 const stmtUpdateUniTaskStatus = db.prepare(
   'UPDATE uni_tasks SET status = ?, updated_at = ? WHERE discord_message_id = ?'
 );
@@ -487,11 +505,11 @@ const stmtGetAppApprovals = db.prepare(`
   ORDER BY created_at DESC
 `);
 const stmtInsertAppMessage = db.prepare(
-  'INSERT INTO app_messages (role, kind, title, text, files_json, via, delivered, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  'INSERT INTO app_messages (role, kind, title, text, files_json, via, delivered, created_at, ch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
 );
 const stmtFindRepeatedAppMessage = db.prepare(`
   SELECT id FROM app_messages
-  WHERE role = 'assistant' AND kind = ? AND title = ? AND text = ? AND (delivered = 0 OR created_at > ?)
+  WHERE ch = ? AND role = 'assistant' AND kind = ? AND title = ? AND text = ? AND (delivered = 0 OR created_at > ?)
   ORDER BY id DESC LIMIT 1
 `);
 const stmtSetAppMessageFiles = db.prepare('UPDATE app_messages SET files_json = ? WHERE id = ?');
@@ -499,9 +517,9 @@ const stmtMarkAppMessageDelivered = db.prepare('UPDATE app_messages SET delivere
 const stmtPruneAppMessages = db.prepare(
   'DELETE FROM app_messages WHERE id <= (SELECT max(id) FROM app_messages) - 20000'
 );
-const stmtGetAppMessages = db.prepare('SELECT * FROM app_messages ORDER BY id DESC LIMIT 100');
+const stmtGetAppMessages = db.prepare('SELECT * FROM app_messages WHERE ch = ? ORDER BY id DESC LIMIT ?');
 const stmtLastAppMessage = db.prepare(
-  "SELECT id, created_at FROM app_messages WHERE role = ? AND kind = 'chat' ORDER BY id DESC LIMIT 1"
+  "SELECT id, created_at FROM app_messages WHERE ch = ? AND role = ? AND kind = 'chat' ORDER BY id DESC LIMIT 1"
 );
 const stmtSetApprovalCheck = db.prepare('UPDATE pending_approvals SET check_json = ? WHERE id = ?');
 const stmtUpdateApprovalMsgId = db.prepare(
@@ -880,53 +898,99 @@ function workspaceFileRef(target) {
   }
 }
 
-function logAppMessage({ role, kind = 'chat', title = '', text = '', files = [], via = 'discord', delivered = false }) {
+// How an answer looks in the main chat when its channel is closed by now: a notice, because it doesn't answer what was asked there last.
+const lateAs = (name) => ({ ch: '', kind: 'notice', title: name ? `From ${name}` : '' });
+
+// Where a message belongs in the app.
+function placed({ channelId, ...msg }) {
+  if (channelId === undefined) return msg;
+  const closed = channels.closedName(channelId);
+  const late = closed !== null && msg.role !== 'user' && (msg.kind || 'chat') === 'chat';
+  return { ...msg, ch: channels.ch(channelId), ...(late ? { ...lateAs(closed), answers: channels.row(channelId)?.id } : {}) };
+}
+
+// The key of a chat's memory.
+const chatKey = (channelId) => (channels.isTopic(channelId) && !channels.ch(channelId) ? resolveChannelIdByRole('assistant') : String(channelId));
+const remember = (channelId, role, content) => {
+  const key = chatKey(channelId);
+  // The mark that says a file was used stays behind in the closed channel, so what comes from there gets its own.
+  const mark = channels.closedName(channelId) !== null && !content.includes('[Attachments:') ? '\n[Attachments: earlier file text]' : '';
+  stmtInsertAssistantMsg.run(key, role, content + mark, nowIso());
+  stmtPruneAssistantMemory.run(key, key);
+};
+
+const waitOver = new Map(); // closed channel -> the last question there when its answer went to the main chat
+function logAppMessage(msg) {
+  const { role, kind = 'chat', title = '', text = '', files = [], via = 'discord', delivered = false, ch = '', answers } = placed(msg);
+  if (answers) waitOver.set(String(answers), stmtLastAppMessage.get(String(answers), 'user')?.id);
   const refs = (Array.isArray(files) ? files : [])
     .map((f) => (typeof f === 'string' ? f : f?.path))
     .filter(Boolean)
     .map(workspaceFileRef)
     .filter(Boolean);
   const res = stmtInsertAppMessage.run(
-    role, kind, String(title || ''), String(text || ''), JSON.stringify(refs), via, delivered ? 1 : 0, nowIso()
+    role, kind, String(title || ''), String(text || ''), JSON.stringify(refs), via, delivered ? 1 : 0, nowIso(), ch
   );
   stmtPruneAppMessages.run();
   return Number(res.lastInsertRowid);
 }
 
 // For messages that callers retry when Discord fails: the app must show them once.
-function logAppMessageOnce(msg) {
+function logAppMessageOnce(message) {
+  const msg = placed({ ...message, role: 'assistant' });
   const since = new Date(Date.now() - 2 * 60 * 1000).toISOString();
-  const seen = stmtFindRepeatedAppMessage.get(
-    msg.kind || 'chat', String(msg.title || ''), String(msg.text || ''), since
-  );
-  return seen ? { id: seen.id, fresh: false } : { id: logAppMessage({ ...msg, role: 'assistant' }), fresh: true };
+  const find = (m) => stmtFindRepeatedAppMessage.get(m.ch || '', m.kind || 'chat', String(m.title || ''), String(m.text || ''), since);
+  // Its channel may have been closed, or opened again, since the first try.
+  const own = channels.row(message.channelId);
+  const seen = find(msg) || (own && find({ ...message, ...(msg.ch ? lateAs(own.name) : { ch: String(own.id) }) }));
+  return seen ? { id: seen.id, fresh: false } : { id: logAppMessage(msg), fresh: true };
 }
 
 function isAssistantChannel(channelId) {
-  return Boolean(channelId) && String(channelId) === resolveChannelIdByRole('assistant');
+  return channels.isTopic(channelId) || (Boolean(channelId) && String(channelId) === resolveChannelIdByRole('assistant'));
 }
 
 // First run only: start the app's chat with what the assistant remembers.
 function seedAppMessages() {
-  if (stmtGetAppMessages.get()) return;
+  if (db.prepare('SELECT 1 FROM app_messages LIMIT 1').get()) return;
   const rows = stmtGetAssistantHistory.all(resolveChannelIdByRole('assistant'), 20).reverse();
   for (const r of rows) {
     const text = String(r.content || '').replace(/\s*\[Attachments: [^\]]*\]\s*$/, '');
-    if (text) stmtInsertAppMessage.run(r.role === 'user' ? 'user' : 'assistant', 'chat', '', text, '[]', 'discord', 1, r.created_at);
+    if (text) stmtInsertAppMessage.run(r.role === 'user' ? 'user' : 'assistant', 'chat', '', text, '[]', 'discord', 1, r.created_at, '');
   }
 }
 
+// An answer is still being written there.
+function chatBusy(ch) {
+  const lastUser = stmtLastAppMessage.get(ch, 'user');
+  const answered = Math.max(stmtLastAppMessage.get(ch, 'assistant')?.id || 0, waitOver.get(ch) || 0);
+  return Boolean(lastUser && lastUser.id > answered && Date.now() - Date.parse(lastUser.created_at) < 6 * 60 * 1000);
+}
+// Anywhere, also in a channel that was just archived. Nothing may be deleted then.
+const anyBusy = () => Date.now() < callAnswerDue || ['', ...channels.all().map((c) => String(c.id))].some((ch) => chatBusy(ch));
+
 function getAppState() {
   const ctx = getDuetContext();
-  const lastUser = stmtLastAppMessage.get('user');
-  const lastReply = stmtLastAppMessage.get('assistant');
   const label = (m) => ({ id: m.id, label: m.label });
+  const main = { busy: Date.now() < callAnswerDue || chatBusy(''), messages: stmtGetAppMessages.all('', 100) };
+  const topics = channels.open().map((c) => {
+    const id = String(c.id);
+    const messages = stmtGetAppMessages.all(id, 40); // the app asks often, and there can be 20 channels
+    return { messages, shown: { id, name: c.name, about: c.about, busy: chatBusy(id), last_at: messages[0]?.created_at || c.created_at } };
+  });
+  const uni = getAppUni();
   return {
-    busy: Boolean(
-      lastUser && lastUser.id > (lastReply?.id || 0) && Date.now() - Date.parse(lastUser.created_at) < 6 * 60 * 1000
-    ),
-    messages: stmtGetAppMessages.all().reverse().map((m) => ({
+    busy: main.busy || topics.some((t) => t.shown.busy),
+    busy_main: main.busy,
+    channels: topics.map((t) => t.shown).sort((a, b) => b.last_at.localeCompare(a.last_at)),
+    channel_ideas: channels.ideas(uni),
+    tasks_rev: sync.rev(),
+    budget_rev: budgetRev,
+    exams: getAppExams(),
+    permissions: permissions.list(),
+    messages: [main, ...topics].flatMap((c) => c.messages).sort((a, b) => a.id - b.id).map((m) => ({
       id: m.id,
+      ch: m.ch,
       role: m.role,
       kind: m.kind,
       title: m.title,
@@ -937,6 +1001,9 @@ function getAppState() {
     })),
     approvals: stmtGetAppApprovals.all().map((a) => ({
       id: a.id,
+      ch: channels.ch(a.channel_id),
+      can_allow: permissions.canAllow(a.action_type) && !permissions.on(a.action_type),
+      auto: isAuto(a),
       action_type: a.action_type,
       title: a.title,
       summary: a.summary,
@@ -950,6 +1017,7 @@ function getAppState() {
       rules: ctx.rules.map(({ id, kind, content }) => ({ id, kind, content })),
       reminders: ctx.reminders.map((r) => ({
         id: r.id,
+        ch: r.ch,
         title: r.title,
         due_at: r.due_at,
         due_pkt: r.due_pkt,
@@ -957,10 +1025,12 @@ function getAppState() {
         skill_name: r.skill_name,
       })),
       skills: ctx.skills.map(({ name, description, enabled }) => ({ name, description, enabled })),
-      settings: { quiet_hours: ctx.quiet_hours, paused: ctx.paused },
+      settings: { quiet_hours: ctx.quiet_hours, paused: ctx.paused, save_memory: ctx.settings.save_memory === '1' },
       model: label(ctx.active_model_profile),
       models: Object.values(MODEL_PROFILES).map(label),
     },
+    uni,
+    budget_waiting: db.prepare("SELECT COUNT(*) AS n FROM pending_clarifications WHERE status = 'pending' AND email_message_id NOT LIKE 'manual-%'").get().n,
     discord: Boolean(getClientForRole('assistant').connected),
   };
 }
@@ -998,6 +1068,7 @@ function getDuetContext() {
     recurrence: r.recurrence,
     skill_name: r.skill_name,
     urgent: Boolean(r.urgent),
+    ch: channels.ch(r.channel_id),
   }));
   const activeProfile = resolveModelProfile(settings.model_profile || 'balanced');
   return {
@@ -1014,7 +1085,8 @@ function getDuetContext() {
   };
 }
 
-function applyDuetMemoryUpdates(body = {}) {
+// channelId: the topic channel this came from, so its reminders come back there.
+function applyDuetMemoryUpdates(body = {}, channelId = '') {
   const ts = nowIso();
   const saved = [];
   const validProfileKeys = new Set(PROFILE_SECTIONS.map((s) => s.key));
@@ -1085,10 +1157,10 @@ function applyDuetMemoryUpdates(body = {}) {
   }
 
   if (body.set_settings && typeof body.set_settings === 'object') {
-    const allowedSettings = new Set(['model_profile', 'onboarding_active', 'quiet_hours', 'paused']);
+    const allowedSettings = new Set(['model_profile', 'onboarding_active', 'quiet_hours', 'paused', 'save_memory']);
     for (const [k, v] of Object.entries(body.set_settings)) {
       if (allowedSettings.has(k)) {
-        const val = k === 'model_profile' ? resolveModelProfile(v).id : k === 'paused' ? (v === true || v === '1' ? '1' : '0') : String(v ?? '').trim();
+        const val = k === 'model_profile' ? resolveModelProfile(v).id : k === 'paused' || k === 'save_memory' ? (v === true || v === '1' ? '1' : '0') : String(v ?? '').trim();
         stmtUpsertSetting.run(k, val, ts);
         saved.push(`setting:${k}`);
       }
@@ -1103,7 +1175,7 @@ function applyDuetMemoryUpdates(body = {}) {
     const msg = String(rem.message || rem.title || '').trim().slice(0, 600);
     if (dueIso && title) {
       const id = addReminder({
-        channelId: rem.channel_id, title, message: msg, dueIso, recurrence: rem.recurrence, skillName: slugifySkillName(rem.skill_name || ''), urgent: rem.urgent,
+        channelId: rem.channel_id || (channels.isTopic(channelId) ? channelId : ''), title, message: msg, dueIso, recurrence: rem.recurrence, skillName: slugifySkillName(rem.skill_name || ''), urgent: rem.urgent,
       });
       saved.push(`reminder:#${id}`);
     }
@@ -1182,8 +1254,8 @@ function getApprovalOverflowText(approval) {
     const fits = payload.tasks.length <= 15 && text.length <= 800 && !payload.tasks.some((t) => t.notes);
     return fits ? '' : text;
   }
-  if (approval.action_type === 'memory_update') {
-    const text = describeMemoryUpdates(payload);
+  if (approval.action_type === 'memory_update' || approval.action_type === 'budget_change') {
+    const text = approval.action_type === 'budget_change' ? describeBudgetCard(payload) : describeMemoryUpdates(payload);
     return text.length <= 950 ? '' : text;
   }
   const text = JSON.stringify(payload, null, 2);
@@ -1197,26 +1269,89 @@ function describeCheck(check) {
   return check.verdict === 'checking' ? 'Checking it against your request…' : '';
 }
 
-// Compares the action with what the user asked for, then adds the result to the card.
-async function checkApproval(id, request) {
-  let result = { verdict: 'unknown', reason: '' };
-  const approval = stmtGetApprovalById.get(id);
+async function secondCheck(approval, request) {
   try {
     const res = await fetch(`${AGENT_URL}/review`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Bridge-Secret': BRIDGE_SHARED_SECRET },
-      body: JSON.stringify({ request, action_type: approval.action_type, payload: parseJsonSafe(approval.payload_json) }),
+      body: JSON.stringify({ request, action_type: approval.action_type, payload: approval.action_type === 'budget_change' ? { changes: parseJsonSafe(approval.payload_json).lines, notes: parseJsonSafe(approval.payload_json).notes } : parseJsonSafe(approval.payload_json) }),
       signal: AbortSignal.timeout(75000),
     });
     const data = await res.json();
-    if (res.ok && ['match', 'mismatch'].includes(data.verdict)) result = { verdict: data.verdict, reason: String(data.reason || '').slice(0, 200) };
+    if (res.ok && ['match', 'mismatch'].includes(data.verdict)) return { verdict: data.verdict, reason: String(data.reason || '').slice(0, 200) };
   } catch (err) {
     console.warn('[discord-bridge] Second check failed:', err.message);
   }
-  stmtSetApprovalCheck.run(JSON.stringify({ ...parseJsonSafe(approval.check_json), ...result }), id);
+  return { verdict: 'unknown', reason: '' };
+}
+
+// Compares the action with what the user asked for, then adds the result to the card.
+async function checkApproval(id, request, own = request) {
+  const approval = stmtGetApprovalById.get(id);
+  if (!approval) return; // erased meanwhile
+  const alone = parseJsonSafe(approval.check_json).auto === true && own !== request;
+  let result = await secondCheck(approval, alone ? own : request);
+  let may = true;
+  if (alone && result.verdict !== 'match') { // "yes, do that": fair to show as a match, but it takes a tap
+    may = false;
+    result = await secondCheck(approval, request);
+  }
   const now = stmtGetApprovalById.get(id);
+  if (!now) return; // erased meanwhile
+  const { auto, ...check } = { ...parseJsonSafe(now.check_json), ...result };
+  // Everything is asked again here. From this line until the card is claimed nothing else can run, so whatever the user did before this wins.
+  const go = may && auto === true && now.status === 'pending' && check.verdict === 'match' && permissions.now(now.action_type, parseJsonSafe(now.payload_json));
+  stmtSetApprovalCheck.run(JSON.stringify({ ...check, ...(go ? { auto: true, auto_at: nowIso() } : {}) }), id);
+  if (go) return runAllowed(now);
   if (now.status !== 'pending') return; // decided meanwhile: that card shows the outcome
-  await editApprovalCard(now, { embeds: [buildApprovalEmbed(now)], components: buildApprovalComponents(id, now.action_type) }).catch(() => {});
+  const card = stmtGetApprovalById.get(id);
+  await editApprovalCard(card, { embeds: [buildApprovalEmbed(card)], components: buildApprovalComponents(id, card.action_type) }).catch(() => {});
+}
+
+// Done without asking, or about to be if the check passes. A card left waiting for the user is an ordinary one.
+function isAuto(approval) {
+  const check = parseJsonSafe(approval.check_json);
+  return approval.status === 'pending' ? check.auto === true && check.verdict === 'checking' : Boolean(check.auto_at);
+}
+
+async function runAllowed({ id, action_type: type }) {
+  let status;
+  try {
+    status = (await resolveApproval(id, 'yes')).status;
+  } catch (err) {
+    console.warn('[discord-bridge] Not done without asking:', err.message);
+    const row = stmtGetApprovalById.get(id);
+    if (!row) return;
+    const { auto, auto_at: at, ...check } = parseJsonSafe(row.check_json); // nothing ran, so it is an ordinary card again
+    stmtSetApprovalCheck.run(JSON.stringify(check), id);
+    return;
+  }
+  permissions.used(type);
+  if (status !== 'executing') tellAllowed(id);
+  else setTimeout(() => tellAllowed(id), Number(process.env.AUTO_WAIT_MS) || 90000).unref(); // n8n normally says long before this how it went
+}
+
+// One message about each automatic action, once it is known how it went.
+function tellAllowed(id, detail = '') {
+  const row = stmtGetApprovalById.get(id);
+  const check = parseJsonSafe(row?.check_json);
+  const told = { executing: 'unsure', approved: 'approved', failed: 'failed' }[row?.status];
+  if (!check.auto_at || !told || check.told === told || ['approved', 'failed'].includes(check.told)) return;
+  stmtSetApprovalCheck.run(JSON.stringify({ ...check, told }), id);
+  // No links made from someone else's text.
+  const words = (v, max) => plainText(String(v ?? '').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').replace(/[[\]<>`]/g, '').replace(/:\/\//g, ': ').replace(/www\./gi, 'www '), max);
+  const { tasks } = parseJsonSafe(row.payload_json);
+  const names = row.action_type === 'create_batch_tasks' && Array.isArray(tasks) && !/failed/.test(detail) ? tasks.map((t) => words(t?.title, 80)).filter(Boolean) : [];
+  const what = names.length ? `${names.slice(0, 5).join('; ')}${names.length > 5 ? `; and ${names.length - 5} more` : ''}` : '';
+  const done = words(detail, 300) || `Done: ${words(row.title, 160)}`;
+  const text = {
+    approved: `${done}${what ? `\n${what}` : ''}\nYou allowed this without asking. You can change that in Settings.`,
+    failed: `I tried this without asking, because you allowed it, but I couldn’t confirm that it worked: ${words(row.title, 160)}. Please check before you ask me again.`,
+    unsure: `I started this without asking, because you allowed it, but I don’t know yet if it worked: ${words(row.title, 160)}.`,
+  }[told];
+  // The titles can come from an email, so the chat memory gets only what kind of action it was.
+  const label = permissions.list().find((p) => p.action_type === row.action_type)?.label || row.action_type;
+  tellChat(text, row.channel_id, { kind: 'notice', title: { approved: 'Done without asking', failed: 'This may not have worked', unsure: 'Started without asking' }[told], memory: `(Allowed without asking: ${label}. ${{ approved: 'It was done.', failed: 'It may not have worked.', unsure: 'It was started.' }[told]})` });
 }
 
 function buildApprovalEmbed(approval, overrideTitle = null, overrideColor = null, detailNote = '') {
@@ -1235,6 +1370,9 @@ function buildApprovalEmbed(approval, overrideTitle = null, overrideColor = null
       .map((t, i) => `${i + 1}. **${t.title}**${t.due_date ? ` *(due ${t.due_date})*` : ''}`)
       .join('\n');
     fields.push({ name: `Tasks to Create (${payload.tasks.length})`, value: lines.slice(0, 1000) || '-', inline: false });
+  } else if (approval.action_type === 'budget_change') {
+    const text = describeBudgetCard(payload);
+    fields.push({ name: text.length > 950 ? 'What will change (cut short, full text attached)' : 'What will change', value: text.slice(0, 950) || '-', inline: false });
   } else if (approval.action_type === 'memory_update') {
     const text = describeMemoryUpdates(payload);
     fields.push({
@@ -1272,7 +1410,7 @@ function buildApprovalComponents(approvalId, actionType = '') {
     new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId(`ap:yes:${approvalId}`)
-        .setLabel(actionType === 'memory_update' ? 'Save to Memory' : 'Approve & Execute')
+        .setLabel({ memory_update: 'Save to Memory', budget_change: 'Change my budget' }[actionType] || 'Approve & Execute')
         .setEmoji('✅')
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
@@ -1326,8 +1464,8 @@ async function sendApprovedAction(approval) {
 }
 
 // The only way an approval gets decided, from Discord or from the app.
-// show(payload) updates the Discord card; it must never decide the outcome.
-async function resolveApproval(approvalId, action, show = null) {
+// show(payload) updates the Discord card; it must never decide the outcome. saidIn: the chat where the user typed "yes", which gets the result.
+async function resolveApproval(approvalId, action, { show = null, saidIn = '' } = {}) {
   const fail = (message, statusCode) => Object.assign(new Error(message), { statusCode });
   if (!['yes', 'no'].includes(action)) throw fail('Choose yes or no', 400);
   const approval = stmtGetApprovalById.get(String(approvalId || ''));
@@ -1356,10 +1494,11 @@ async function resolveApproval(approvalId, action, show = null) {
     void card(`❌ Cancelled — ${approval.title}`, LEVEL_COLORS.muted, 'Cancelled by user — zero external actions were taken.');
     return { status: 'cancelled' };
   }
+  if (approval.action_type === 'budget_change') return approveBudgetChange(approval, card, saidIn || approval.channel_id);
   if (isMemory) {
     let saved = [];
     try {
-      saved = applyDuetMemoryUpdates(parseJsonSafe(approval.payload_json));
+      saved = applyDuetMemoryUpdates(parseJsonSafe(approval.payload_json), approval.channel_id);
     } catch (err) {
       console.error('[discord-bridge] Memory approval failed:', err);
     }
@@ -1376,7 +1515,7 @@ async function resolveApproval(approvalId, action, show = null) {
   const shown = card(
     `⏳ Executing Approved Action — ${approval.title}`,
     LEVEL_COLORS.info,
-    'Approved by user. Executing via n8n...'
+    isAuto(stmtGetApprovalById.get(approval.id)) ? 'You allowed this without asking. Executing via n8n...' : 'Approved by user. Executing via n8n...'
   );
   try {
     // Keep the card's "Executing" ahead of the result, without letting a slow Discord hold things up.
@@ -1398,15 +1537,51 @@ async function resolveApproval(approvalId, action, show = null) {
   return { status: stmtGetApprovalById.get(approval.id).status };
 }
 
-// request: the user's own words, for the second check.
-async function createApprovalCard({ channelId, actionType, title, summary, payload, request = '' }) {
+// Writes an approved budget change, checks the sheet and tells the user what is really in it.
+async function approveBudgetChange(approval, card, tellIn) {
+  const work = (async () => {
+    void card(`⏳ Changing your budget — ${approval.title}`, LEVEL_COLORS.info, 'Approved. Writing it to the sheet...');
+    let done;
+    try {
+      done = await budget.run(parseJsonSafe(approval.payload_json), approval.id);
+    } catch (err) {
+      if (err.statusCode === 502) {
+        stmtUpdateApprovalStatus.run('pending', nowIso(), approval.id);
+        void card(null, null, `⚠️ ${err.message}`, buildApprovalComponents(approval.id, approval.action_type));
+        throw httpError(502, `${err.message}. Nothing was changed, so you can try again.`);
+      }
+      if (!err.statusCode) console.error('[discord-bridge] Budget change failed:', err);
+      done = { ok: false, text: err.statusCode ? `Nothing was changed in your sheet. ${err.message}.` : 'Something went wrong while I was changing your budget. Please check the sheet before asking again.' };
+    }
+    stmtUpdateApprovalStatus.run(done.ok ? 'approved' : 'failed', nowIso(), approval.id);
+    invalidateBudgetCache();
+    void card(`${done.ok ? '✅ Saved' : '⚠️ Not all saved'} — ${approval.title}`, done.ok ? LEVEL_COLORS.success : LEVEL_COLORS.error, done.text);
+    tellChat(done.text, tellIn);
+    postInBudget({ embeds: [buildEmbed({ title: `${done.ok ? '✅ Changed in Toad' : '⚠️ Not all saved'} — ${approval.title}`.slice(0, 250), url: BUDGET_SHEET_URL || undefined, description: String(done.text).slice(0, 3500), color: done.ok ? LEVEL_COLORS.success : LEVEL_COLORS.error })] });
+    return { status: done.ok ? 'approved' : 'failed' };
+  })();
+  work.catch(() => {});
+  // Several entries can take longer than the app waits. It keeps showing "Saving" until the status changes.
+  return Promise.race([work, new Promise((r) => setTimeout(() => r({ status: 'executing' }), 35000).unref())]);
+}
+
+// request: the user's own words, for the second check. own: only their newest message, which alone must ask for it before
+// anything is done without asking. mustAsk: never done without asking, whatever is allowed.
+async function createApprovalCard({ channelId, actionType, title, summary, payload, request = '', own = '', mustAsk = false }) {
   let check = {};
+  if (actionType === 'budget_change') {
+    payload = await budgetCard(payload?.changes);
+    const open = new Set(budgetCardsOpen()); // again, because reading the sheet took a moment
+    if (payload.signatures.some((s) => open.has(s))) throw httpError(409, 'A card with one of these changes is already waiting for the user');
+    title = payload.lines.length === 1 ? payload.lines[0] : `${payload.lines.length} changes to your budget`;
+  }
   if (actionType === 'send_email') {
     const found = checkOutgoing(...Object.values(payload || {}).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))));
     if (found.blocked.length) throw Object.assign(new Error(refusal(found.blocked)), { statusCode: 422 });
     check = { private: found.private };
   }
   if (actionType !== 'memory_update') check.verdict = String(request || '').trim() ? 'checking' : 'unknown';
+  if (!mustAsk && check.verdict === 'checking' && permissions.now(actionType, payload)) check.auto = true; // done by itself if the check says it matches
   const approvalId = `apr-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
   const ts = nowIso();
   const targetChId = channelId || resolveChannelIdByRole('assistant');
@@ -1436,9 +1611,9 @@ async function createApprovalCard({ channelId, actionType, title, summary, paylo
   record.check_json = JSON.stringify(check);
   stmtSetApprovalCheck.run(record.check_json, approvalId);
   try {
-    return await postApprovalCard(record);
+    return { ...(await postApprovalCard(record)), auto: check.auto === true };
   } finally {
-    if (check.verdict === 'checking') void checkApproval(approvalId, String(request));
+    if (check.verdict === 'checking') void checkApproval(approvalId, String(request), String(own || request));
   }
 }
 
@@ -1449,6 +1624,7 @@ async function postApprovalCard(record) {
     const channel = await fetchTextChannel(record.channel_id, 'assistant');
     const overflowText = getApprovalOverflowText(record);
     const sent = await channel.send({
+      ...tagged(record.channel_id),
       embeds: [buildApprovalEmbed(record)],
       components: buildApprovalComponents(approvalId, record.action_type),
       ...(overflowText
@@ -1456,7 +1632,7 @@ async function postApprovalCard(record) {
         : {}),
     });
     stmtUpdateApprovalMsgId.run(sent.id, nowIso(), approvalId);
-    return { approval_id: approvalId, discord_message_id: sent.id, channel_id: channel.id };
+    return { approval_id: approvalId, discord_message_id: sent.id, channel_id: channels.isTopic(record.channel_id) ? record.channel_id : channel.id };
   } catch (err) {
     console.warn('[discord-bridge] Approval card not posted to Discord:', err.message);
     return { approval_id: approvalId, discord_message_id: '', channel_id: record.channel_id };
@@ -1561,9 +1737,18 @@ const uiDrafts = new Map();
 // Short-lived cache (15s) for live Budget sheet balances so dropdowns & embeds stay snappy
 let budgetCache = { data: null, fetchedAt: 0 };
 
-async function fetchBudgetSummary(forceRefresh = false, monthTab = '') {
+// The numbers as they are now, or null. Never older ones or another month's.
+async function budgetOrNull(month = '') {
+  const from = Date.now();
+  const s = await fetchBudgetSummary(true, month);
+  if (!s?.ok) return null;
+  if (month) return String(s.month_tab).toLowerCase() === month.trim().toLowerCase() ? s : null;
+  return budgetCache.fetchedAt >= from ? s : null;
+}
+
+async function fetchBudgetSummary(forceRefresh = false, monthTab = '', maxAge = 15000) {
   const now = Date.now();
-  if (!forceRefresh && !monthTab && budgetCache.data && now - budgetCache.fetchedAt < 15000) {
+  if (!forceRefresh && !monthTab && budgetCache.data && now - budgetCache.fetchedAt < maxAge) {
     return budgetCache.data;
   }
   try {
@@ -1573,7 +1758,7 @@ async function fetchBudgetSummary(forceRefresh = false, monthTab = '') {
     const res = await fetch(url, {
       method: 'GET',
       headers: { 'X-Bridge-Secret': BRIDGE_SHARED_SECRET },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(15000), // the first read after a quiet time takes about 5 seconds
     });
     if (!res.ok) {
       return budgetCache.data;
@@ -1591,8 +1776,10 @@ async function fetchBudgetSummary(forceRefresh = false, monthTab = '') {
   return budgetCache.data;
 }
 
+let budgetRev = 0; // goes up when the budget or what waits for it changes, so an open Budget screen reads it again
 function invalidateBudgetCache() {
   budgetCache.fetchedAt = 0;
+  budgetRev += 1;
 }
 
 function formatAccountsLeftBlock(summary, highlightAccount = '') {
@@ -1612,11 +1799,13 @@ function getAccountBalance(summary, accountName) {
   return summary.accounts[accountName] || null;
 }
 
+const BUDGET_UNREAD = 'The Budget sheet can’t be read right now, or it has no page for that month. Older numbers aren’t shown, because they could be wrong. Try again in a minute.';
+
 function buildBalanceEmbed(summary) {
   if (!summary || !summary.ok) {
     return buildEmbed({
       title: '⚠️ Could Not Load Budget Balances',
-      description: 'Make sure **WF6 (Budget Balance & Summary Reader)** is published in n8n.',
+      description: BUDGET_UNREAD,
       color: LEVEL_COLORS.error,
     });
   }
@@ -1662,7 +1851,7 @@ function buildSummaryEmbed(summary) {
   if (!summary || !summary.ok) {
     return buildEmbed({
       title: '⚠️ Could Not Load Spending Summary',
-      description: 'Make sure **WF6 (Budget Balance & Summary Reader)** is published in n8n.',
+      description: BUDGET_UNREAD,
       color: LEVEL_COLORS.error,
     });
   }
@@ -1700,7 +1889,7 @@ function buildHistoryEmbed(summary, type = 'expenses', count = 5) {
   if (!summary || !summary.ok) {
     return buildEmbed({
       title: '⚠️ Could Not Load History',
-      description: 'Make sure **WF6 (Budget Balance & Summary Reader)** is published in n8n.',
+      description: BUDGET_UNREAD,
       color: LEVEL_COLORS.error,
     });
   }
@@ -1862,10 +2051,63 @@ function getDraft(pendingRow) {
     notes: String(ex.notes || ''),
     question: String(ex.clarification_question || ex._question || 'Choose how to log this transaction:'),
     message_id: String(pendingRow.email_message_id || ex.message_id || ''),
-    is_manual: Boolean(ex._manual),
+    is_manual: Boolean(ex._manual || ex.is_manual),
+    unsure: ex.unsure === true,
   };
   uiDrafts.set(id, draft);
   return draft;
+}
+
+// One of them at a time: the first tap, in Discord or in Toad, gets to save it.
+const claimPending = (id) => Number(db.prepare("UPDATE pending_clarifications SET status = 'saving', updated_at = ? WHERE discord_message_id = ? AND status = 'pending'").run(nowIso(), id).changes) > 0;
+const isAppEntry = (id) => String(id).startsWith('toad-');
+
+// Puts a payment back that could not be saved, in Toad and on its card. `unsure`: it may be in the sheet after all.
+function reopenPending(id, { unsure = false, why = '' } = {}) {
+  const row = stmtGetPendingById.get(id);
+  if (!row || row.status !== 'saving') return;
+  const draft = { ...getDraft(row), unsure };
+  saveDraft(id, draft);
+  stmtResolvePending.run('pending', nowIso(), id);
+  budgetRev += 1;
+  if (isAppEntry(id) || !getClientForRole('budget').connected) return;
+  const embed = buildClarifyEmbed(draft, budgetCache.data);
+  if (why) embed.setDescription(`⚠️ **${why}**\n\n${embed.data.description || ''}`.slice(0, 4000));
+  fetchTextChannel(row.channel_id)
+    .then((channel) => channel.messages.fetch(id))
+    .then((card) => card.edit({ embeds: [embed], components: buildClarifyComponents(id, draft, budgetCache.data) }))
+    .catch((err) => console.warn('[discord-bridge] Failed to restore the budget card:', err.message));
+}
+const NOT_CONFIRMED = 'Not confirmed. Check your sheet first: it may already be there';
+// A save nobody heard back from. A typed reply goes through the AI first, so it gets a few minutes.
+function reopenStuckPending() {
+  const before = new Date(Date.now() - 6 * 60 * 1000).toISOString();
+  for (const r of db.prepare("SELECT discord_message_id AS id FROM pending_clarifications WHERE status = 'saving' AND updated_at < ?").all(before)) {
+    if (!isAppEntry(r.id)) reopenPending(r.id, { unsure: true, why: NOT_CONFIRMED });
+  }
+}
+
+function postInBudget(message) {
+  if (!getClientForRole('budget').connected) return;
+  fetchTextChannel(resolveChannelIdByRole('budget'))
+    .then((channel) => channel.send({ ...message, allowedMentions: { parse: [] } }))
+    .catch((err) => console.warn('[discord-bridge] Not posted in the budget channel:', err.message));
+}
+
+// Words from an email, for a message where links and formatting work.
+const quoted = (v, max = 120) => plainText(v, max).replace(/[[\]()<>*_`~|]/g, ' ').replace(/https?:\/\/|www\./gi, '').replace(/\s+/g, ' ').trim();
+// A payment that went from an email straight into the sheet.
+function announceEntry(emailId, e) {
+  invalidateBudgetCache();
+  const amount = Number(e.amount_pkr);
+  const rs = `Rs ${(Number.isFinite(amount) ? amount : 0).toLocaleString('en-US')}`;
+  const type = String(e.entry_type || 'expense').toLowerCase();
+  const what = type === 'transfer' ? `${rs} moved from ${quoted(e.from_account || e.account, 40)} to ${quoted(e.to_account, 40)}`
+    : type === 'lending' ? `${rs}, ${quoted(e.lending_type, 30).toLowerCase()}, ${quoted(e.person || e.sender, 60)}, ${quoted(e.account, 40)}`
+      : `${rs} for ${quoted(e.item || e.summary || e.category, 80)} (${quoted(e.category, 40)}), from ${quoted(e.account, 40)}`;
+  const text = [what, [e.date ? `Dated ${quoted(e.date, 20)}` : '', e.sender ? `from an email by ${quoted(e.sender, 80)}` : ''].filter(Boolean).join(', '), e.action_required ? 'That email also asks you to do something, so have a look at it.' : ''].filter(Boolean).join('\n');
+  logAppMessageOnce({ kind: 'notice', title: 'Added to your budget', text, via: 'quiet', delivered: true });
+  postInBudget({ embeds: [buildEmbed({ title: '✅ Added to your budget', url: BUDGET_SHEET_URL || undefined, description: text, footer: `Email ID: ${String(emailId).slice(0, 48)}`, color: LEVEL_COLORS.success })] });
 }
 
 function saveDraft(discordMessageId, draft) {
@@ -2401,7 +2643,17 @@ function getClientForRole(role = 'budget') {
   };
 }
 
+// Topic channels only exist in the app: in Discord their messages go to the assistant's channel, starting with the name.
+const tagged = (channelId, payload = {}) => {
+  const tag = channels.tag(channelId);
+  return tag ? { ...payload, content: `${tag}${payload.content || ''}` } : payload;
+};
+
 async function fetchTextChannel(channelId, role = 'budget') {
+  if (channels.isTopic(channelId)) {
+    role = 'assistant';
+    channelId = resolveChannelIdByRole('assistant');
+  }
   const { client, connected, reason, isAssistant } = getClientForRole(role);
   if (!client || !connected) {
     const label = isAssistant ? 'Assistant Discord' : 'Discord';
@@ -2422,9 +2674,17 @@ async function fetchTextChannel(channelId, role = 'budget') {
   return channel;
 }
 
-async function postToN8nWithRetry(payload, webhookUrl = N8N_REPLY_WEBHOOK_URL) {
+// n8n takes a few minutes to start. Until then it refuses, or doesn't know the address yet, so nothing has run.
+const N8N_START_MS = Number(process.env.N8N_START_MS || 5 * 60 * 1000);
+const N8N_AGAIN_MS = Number(process.env.N8N_AGAIN_MS || 4000);
+const CANT_ANSWER = 'I can’t answer right now, because part of me isn’t running. Please try again in a few minutes.';
+
+// `wait`: a chat message is held until n8n has started, instead of failing.
+async function postToN8nWithRetry(payload, webhookUrl = N8N_REPLY_WEBHOOK_URL, { wait = false } = {}) {
   const delays = [1000, 2000, 4000];
+  const until = Date.now() + N8N_START_MS;
   let lastErr = null;
+  let starting = false;
   for (let attempt = 0; attempt < delays.length; attempt += 1) {
     try {
       const res = await fetch(webhookUrl, {
@@ -2441,8 +2701,15 @@ async function postToN8nWithRetry(payload, webhookUrl = N8N_REPLY_WEBHOOK_URL) {
       }
       const text = await res.text().catch(() => '');
       lastErr = new Error(`n8n webhook returned HTTP ${res.status}: ${text.slice(0, 200)}`);
+      starting = res.status === 503 || (res.status === 404 && text.includes('not registered'));
     } catch (err) {
       lastErr = err;
+      starting = err.cause?.code === 'ECONNREFUSED';
+    }
+    if (wait && starting && Date.now() < until) {
+      attempt = -1;
+      await new Promise((r) => setTimeout(r, N8N_AGAIN_MS));
+      continue;
     }
     if (attempt < delays.length - 1) {
       await new Promise((r) => setTimeout(r, delays[attempt]));
@@ -2649,6 +2916,168 @@ function buildHomelabStatusEmbed(data) {
   });
 }
 
+const clockTime = (t) => {
+  const m = String(t || '').match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  return m ? `${m[1] % 12 || 12}:${m[2]} ${m[1] < 12 ? 'AM' : 'PM'}` : '';
+};
+
+// An email moved, changed or cancelled something that is already tracked. Changes the card, and tells the owner.
+async function changeUniTask(body) {
+  const row = stmtGetUniTaskById.get(String(body.id || ''));
+  if (!row) throw httpError(404, 'Uni task not found');
+  if (row.status !== 'open') throw httpError(409, 'That task was already handled');
+  const task = parseJsonSafe(row.payload_json);
+  const changes = Array.isArray(task.changes) ? task.changes : [];
+  const emailId = plainText(body.email_id, 80);
+  if (emailId && changes.some((c) => c.email_id === emailId)) return { repeated: true };
+  const mine = body.by_user === true;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(body.due_date || '') ? body.due_date : mine ? '' : task.due_date || '';
+  // A new day without a time doesn't keep the old time. The owner's own change says exactly what it should be.
+  const time = mine ? (clockTime(body.due_time) ? body.due_time : '') : clockTime(body.due_time) ? body.due_time : day !== (task.due_date || '') ? '' : task.due_time || '';
+  const cancelled = body.cancelled === true;
+  const next = {
+    ...task, due_date: day, due_time: time, cancelled, summary: String(body.summary || '').trim().slice(0, 1500) || task.summary,
+    changes: [...changes, { email_id: emailId, at: nowIso(), due_date: task.due_date || '', due_time: task.due_time || '', summary: task.summary || '' }].slice(-10),
+  };
+  if (cancelled && !/\(cancelled\)$/.test(next.title || '')) next.title = `${next.title || 'University task'} (cancelled)`;
+  if (mine && plainText(body.title, 200)) next.title = plainText(body.title, 200);
+  if (row.google_task_id && body.google_ok !== true) next.google_push = Date.now(); // sync.js sends it again
+  else delete next.google_push;
+  const name = plainText(next.title, 120).replace(/ \(cancelled\)$/, '') || 'University task';
+  const when = day ? new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }) : '';
+  const now = [when, clockTime(time)].filter(Boolean).join(', ');
+  if (mine && now) next.summary = `You changed this. It is now ${now}.\n${String(next.summary || '').replace(/^You changed this\..*\n?/, '')}`.trim();
+  stmtUpdateUniTaskPayload.run(JSON.stringify(next), nowIso(), row.discord_message_id);
+  sync.invalidate();
+  const text = [
+    plainText(body.note, 300) || (cancelled ? 'It was cancelled.' : 'The details changed.'),
+    !cancelled && now ? `It is now ${now}.` : '',
+    row.google_task_id ? (body.google_ok === true ? 'Your Google task is updated too.' : 'Your Google task could not be updated yet. Toad keeps trying.') : '',
+    plainText(body.sender, 120) ? `From an email by ${plainText(body.sender, 120)}.` : '',
+  ].filter(Boolean).join('\n');
+  const title = `${cancelled ? 'Cancelled' : 'Changed'}: ${name}`;
+  // Toad answers the owner's own request itself.
+  if (!mine) logAppMessageOnce({ kind: 'notice', title, text, via: 'discord', delivered: true });
+
+  if (getClientForRole('uni').connected && row.channel_id) {
+    fetchTextChannel(row.channel_id, 'uni').then(async (channel) => {
+      const card = uniCardId(row) ? await channel.messages.fetch(uniCardId(row)).catch(() => null) : null;
+      const say = { content: `**${title}**\n${text}`.slice(0, 1900), allowedMentions: { parse: [] } };
+      if (!card) return mine ? null : channel.send(say);
+      await card.edit({ embeds: [buildUniTaskEmbed(next)], components: buildUniTaskComponents(row.discord_message_id, next) }).catch(() => {});
+      return mine ? null : card.reply(say);
+    }).catch((err) => console.warn('[discord-bridge] Failed to update uni-task card:', err.message));
+  }
+  return { changed: true };
+}
+
+// One call to the agent tools workflow (WF15).
+async function agentTool(tool, args = {}, ms = 45000) {
+  let res;
+  try {
+    res = await fetch(`${new URL(N8N_ASSISTANT_WEBHOOK_URL).origin}/webhook/agent-tools`, {
+      method: 'POST', headers: { 'X-Bridge-Secret': BRIDGE_SHARED_SECRET, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool, args }), signal: AbortSignal.timeout(ms),
+    });
+  } catch (err) {
+    throw httpError(502, err.name === 'TimeoutError' ? `${tool} took too long` : 'n8n is not running');
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.ok !== true) throw httpError(502, String(data?.error || `HTTP ${res.status}`).slice(0, 300));
+  return data.data;
+}
+
+// For calls, which can't wait: after `wait` seconds the last answer has to do.
+async function orLast(reading, wait, last) {
+  if (!(Number(wait) > 0)) return reading;
+  reading.catch(() => {});
+  const late = new Promise((r) => setTimeout(r, Math.min(Number(wait), 30) * 1000)).then(() => last() || reading);
+  return Promise.race([reading, late]).catch((err) => { const old = last(); if (old) return old; throw err; });
+}
+
+// Google Calendar is optional: its workflow (WF16) only runs once the owner has signed in to it. The same event in both is shown once.
+async function readCalendars(range) {
+  const google = fetch(`${new URL(N8N_ASSISTANT_WEBHOOK_URL).origin}/webhook/google-calendar`, {
+    method: 'POST', headers: { 'X-Bridge-Secret': BRIDGE_SHARED_SECRET, 'Content-Type': 'application/json' }, body: JSON.stringify(range), signal: AbortSignal.timeout(20000),
+  }).then(async (res) => {
+    if (res.status === 404) return [];
+    const data = await res.json();
+    if (data?.ok !== true) throw new Error(data?.error || `HTTP ${res.status}`);
+    return data.data;
+  }).catch((err) => { console.warn('[discord-bridge] Google Calendar not read:', err.message); return []; });
+  // Deadlines that Toad put there itself are left out: they are on the task list already.
+  const outlook = (await agentTool('get_calendar', range)).filter((e) => !e.toad);
+  const key = (e) => [String(e.subject).trim().toLowerCase(), e.start, e.end, Boolean(e.all_day)].join('|');
+  const seen = new Set(outlook.map(key));
+  return [...outlook, ...(await google).filter((e) => !seen.has(key(e)))].sort((a, b) => String(a.start).localeCompare(String(b.start)));
+}
+
+const uniTitle = (task) => task.title || 'University Task';
+// Makes the card in Discord look like the task does now.
+function showUniCard(id, why = '') {
+  const row = stmtGetUniTaskById.get(id);
+  if (!row || !uniCardId(row) || !getClientForRole('uni').connected) return;
+  const task = parseJsonSafe(row.payload_json);
+  const text = [task.summary || '', why].filter(Boolean).join('\n\n');
+  const look = {
+    open: () => ({ embeds: [buildUniTaskEmbed(task)], components: buildUniTaskComponents(id, task) }),
+    completed: () => ({ embeds: [buildUniTaskEmbed(task, `✅ Completed: ${uniTitle(task)}`, LEVEL_COLORS.success, text)], components: [] }),
+    dismissed: () => ({ embeds: [buildUniTaskEmbed(task, `🗑️ Dismissed: ${uniTitle(task)}`, LEVEL_COLORS.muted, text)], components: [] }),
+  }[row.status];
+  fetchTextChannel(row.channel_id, 'uni')
+    .then((channel) => channel.messages.fetch(uniCardId(row)))
+    .then((card) => card.edit(look()))
+    .catch((err) => console.warn('[discord-bridge] Failed to update uni-task card:', err.message));
+}
+// The one place where a university task is finished, dismissed or opened again. Its card in Discord follows.
+function setUniStatus(id, status, why = '') {
+  const row = stmtGetUniTaskById.get(id);
+  if (!row || row.status === status) return false;
+  stmtUpdateUniTaskStatus.run(status, nowIso(), id);
+  showUniCard(id, why);
+  return true;
+}
+
+const cardsBeingPosted = new Set();
+async function postUniCard(row) {
+  const id = row.discord_message_id;
+  if (cardsBeingPosted.has(id) || !getClientForRole('uni').connected) return;
+  cardsBeingPosted.add(id);
+  try {
+    const task = parseJsonSafe(row.payload_json);
+    const channel = await fetchTextChannel(row.channel_id, 'uni');
+    const card = await channel.send({ embeds: [buildUniTaskEmbed(task)], components: buildUniTaskComponents(id, task) });
+    stmtSetUniCard.run(card.id, id);
+    sync.note(id, (p) => { delete p.no_card; });
+    if (stmtGetUniTaskById.get(id)?.status !== 'open') showUniCard(id); // it was handled while the card was on its way
+  } finally {
+    cardsBeingPosted.delete(id);
+  }
+}
+
+const sync = createSync({
+  db, tool: agentTool, setStatus: setUniStatus, changed: changeUniTask, post: postUniCard,
+  today: () => new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10), // Pakistan has no daylight saving
+});
+
+// Finished: Google has to agree first, so nobody is told it is done when it isn't.
+async function finishUniTask(row) {
+  if (row.google_task_id) await agentTool('complete_task', { id: row.google_task_id, list: row.tasklist_id || '@default' });
+  setUniStatus(row.discord_message_id, 'completed', row.google_task_id ? 'Ticked off in Google Tasks too.' : '');
+  sync.invalidate();
+}
+// Dismissed: gone here at once. Google follows, and sync.js tries again if it can't now.
+function dismissUniTask(row, why) {
+  const id = row.discord_message_id;
+  if (row.google_task_id) sync.note(id, (p) => { p.google_tick = true; });
+  setUniStatus(id, 'dismissed', why);
+  if (!row.google_task_id) return;
+  agentTool('complete_task', { id: row.google_task_id, list: row.tasklist_id || '@default' }).then(() => {
+    sync.note(id, (p) => { delete p.google_tick; });
+    sync.invalidate();
+  }).catch((err) => console.warn('[discord-bridge] A dismissed task is still open in Google Tasks for now:', err.message));
+}
+
 function buildUniTaskEmbed(task, overrideTitle = null, overrideColor = null, overrideDesc = null) {
   const prio = String(task.priority || 'medium').toLowerCase();
   const autoColor =
@@ -2657,7 +3086,7 @@ function buildUniTaskEmbed(task, overrideTitle = null, overrideColor = null, ove
     { name: 'Course', value: String(task.course || 'General'), inline: true },
     { name: 'Type', value: String(task.type || 'assignment'), inline: true },
     { name: 'Priority', value: prio, inline: true },
-    { name: 'Due Date', value: task.due_date ? String(task.due_date) : 'No due date', inline: true },
+    { name: 'Due Date', value: task.due_date ? [task.due_date, clockTime(task.due_time)].filter(Boolean).join(', ') : clockTime(task.due_time) || 'No due date', inline: true },
     { name: 'From', value: String(task.sender || task.sender_email || 'Unknown'), inline: false },
   ];
   if (task.classroom_url) {
@@ -2839,6 +3268,7 @@ async function handleAssistantInteraction(interaction) {
       try {
         const created = await agentRequest('POST', '/tasks', {
           goal: interaction.options.getString('goal') || '',
+          request: interaction.options.getString('goal') || '',
           channel_id: resolveChannelIdByRole('assistant'),
         });
         const where = `<#${resolveChannelIdByRole('assistant')}>`;
@@ -2910,10 +3340,11 @@ async function handleAssistantInteraction(interaction) {
           history,
           context: getDuetContext(),
         },
-        N8N_ASSISTANT_WEBHOOK_URL
+        N8N_ASSISTANT_WEBHOOK_URL,
+        { wait: true }
       ).catch(async (err) => {
         console.error('[discord-bridge] /ask webhook failed:', err.message);
-        await ack.edit(`⚠️ Could not reach assistant: ${err.message}`).catch(() => {});
+        await ack.edit(CANT_ANSWER).catch(() => {});
       });
       return true;
     }
@@ -3192,7 +3623,7 @@ async function handleAssistantInteraction(interaction) {
       return interaction.update(payload);
     };
     try {
-      await resolveApproval(approvalId, apAction, show);
+      await resolveApproval(approvalId, apAction, { show });
     } catch (err) {
       if (!acknowledged && interaction.isRepliable()) {
         const icon = err.statusCode === 409 ? 'ℹ️' : '⚠️';
@@ -3263,51 +3694,23 @@ async function handleAssistantInteraction(interaction) {
     }
 
     if (interaction.isButton() && cpAction === 'study_plan') {
-      await interaction.reply({
-        content: '📖 Building a day-by-day study schedule from your personal datesheet...',
-      });
-      postToN8nWithRetry(
-        {
-          mode: 'study_plan',
-          job_id: job.id,
-          channel_id: job.channel_id || interaction.channelId,
-          datesheet_markdown: jobPayload.personal_markdown || '',
-          exams: Array.isArray(jobPayload.exams) ? jobPayload.exams : [],
-          context: getDuetContext(),
-        },
-        N8N_DUET_WORKER_WEBHOOK_URL
-      ).catch((err) => {
-        console.error('[discord-bridge] cp:study_plan trigger failed:', err.message);
-      });
+      try {
+        await askForStudyPlan(job, job.channel_id || interaction.channelId);
+        await interaction.reply({ content: '📖 Building a day-by-day study schedule from your personal datesheet...' });
+      } catch (err) {
+        await interaction.reply({ content: `⚠️ ${err.message}`, flags: MessageFlags.Ephemeral });
+      }
       return true;
     }
 
     if (interaction.isButton() && cpAction === 'add_exams') {
-      const exams = Array.isArray(jobPayload.exams) ? jobPayload.exams : [];
-      if (exams.length === 0) {
-        await interaction.reply({
-          content: '⚠️ No structured exam dates were extracted in this datesheet job.',
-          flags: MessageFlags.Ephemeral,
-        });
-        return true;
-      }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      const tasks = exams.map((ex) => ({
-        title: `[Exam] ${ex.course || 'Course'}${ex.time ? ` (${ex.time})` : ''}`,
-        due_date: ex.date || '',
-        notes: [ex.day ? `Day: ${ex.day}` : '', ex.time ? `Time: ${ex.time}` : '', ex.room ? `Room: ${ex.room}` : '']
-          .filter(Boolean)
-          .join(' | '),
-      }));
-      await createApprovalCard({
-        channelId: interaction.channelId,
-        actionType: 'create_batch_tasks',
-        title: `Add ${tasks.length} Personal Exams to Google Tasks`,
-        summary: 'Confirm to create these exam reminders in your `@default` Google Tasks list.',
-        payload: { tasks },
-        request: 'Add every exam from my personal datesheet to my Google Tasks.',
-      });
-      await interaction.editReply('🔐 Posted an approval card below — review the exam list and tap **✅ Approve & Execute**!');
+      try {
+        await askToAddExams(job, interaction.channelId);
+        await interaction.editReply('🔐 Posted an approval card below — review the exam list and tap **✅ Approve & Execute**!');
+      } catch (err) {
+        await interaction.editReply(`ℹ️ ${err.message}`);
+      }
       return true;
     }
     return true;
@@ -3351,19 +3754,9 @@ async function handleAssistantInteraction(interaction) {
           .catch(() => {});
       }
       try {
-        await postToN8nWithRetry(
-          {
-            action: 'complete_task',
-            discord_message_id: discordMsgId,
-            google_task_id: uniTask.google_task_id || '',
-            tasklist_id: uniTask.tasklist_id || '@default',
-            email_id: uniTask.email_id || '',
-            title: payload.title || '',
-          },
-          N8N_UNI_ACTION_WEBHOOK_URL
-        );
+        await finishUniTask(uniTask);
       } catch (err) {
-        console.error('[discord-bridge] Failed to deliver ut:done to n8n:', err.message);
+        console.error('[discord-bridge] A task could not be finished:', err.message);
         if (interaction.message) {
           await interaction.message
             .edit({
@@ -3373,7 +3766,7 @@ async function handleAssistantInteraction(interaction) {
             .catch(() => {});
         }
         await interaction
-          .followUp({ content: `⚠️ Could not reach n8n: ${err.message}`, flags: MessageFlags.Ephemeral })
+          .followUp({ content: `⚠️ Not marked as done, because Google Tasks couldn’t be updated: ${err.message}`, flags: MessageFlags.Ephemeral })
           .catch(() => {});
       }
       return true;
@@ -3407,18 +3800,8 @@ async function handleAssistantInteraction(interaction) {
     }
 
     if (utAction === 'dismiss') {
-      stmtUpdateUniTaskStatus.run('dismissed', nowIso(), discordMsgId);
-      await interaction.update({
-        embeds: [
-          buildUniTaskEmbed(
-            payload,
-            `🗑️ Dismissed: ${payload.title || 'University Task'}`,
-            LEVEL_COLORS.muted,
-            payload.summary || 'Dismissed from Discord.'
-          ),
-        ],
-        components: [],
-      });
+      await interaction.deferUpdate();
+      if (uniTask.status === 'open') dismissUniTask(uniTask, 'Dismissed in Discord.');
       return true;
     }
 
@@ -3510,7 +3893,7 @@ async function handleBudgetInteraction(interaction) {
     if (interaction.commandName === 'balance') {
       await interaction.deferReply();
       const monthOpt = interaction.options.getString('month') || '';
-      const summary = await fetchBudgetSummary(true, monthOpt);
+      const summary = await budgetOrNull(monthOpt);
       await interaction.editReply({ embeds: [buildBalanceEmbed(summary)] });
       return;
     }
@@ -3518,7 +3901,7 @@ async function handleBudgetInteraction(interaction) {
     if (interaction.commandName === 'summary') {
       await interaction.deferReply();
       const monthOpt = interaction.options.getString('month') || '';
-      const summary = await fetchBudgetSummary(true, monthOpt);
+      const summary = await budgetOrNull(monthOpt);
       await interaction.editReply({ embeds: [buildSummaryEmbed(summary)] });
       return;
     }
@@ -3528,7 +3911,7 @@ async function handleBudgetInteraction(interaction) {
       const countOpt = interaction.options.getInteger('count') || 5;
       const typeOpt = interaction.options.getString('type') || 'expenses';
       const monthOpt = interaction.options.getString('month') || '';
-      const summary = await fetchBudgetSummary(true, monthOpt);
+      const summary = await budgetOrNull(monthOpt);
       await interaction.editReply({ embeds: [buildHistoryEmbed(summary, typeOpt, countOpt)] });
       return;
     }
@@ -3557,7 +3940,7 @@ async function handleBudgetInteraction(interaction) {
     if (interaction.isRepliable()) {
       await interaction
         .reply({
-          content: `ℹ️ Already finalized (${pending.status}).`,
+          content: pending.status === 'saving' ? '⏳ It’s being saved right now.' : `ℹ️ Already finalized (${pending.status}).`,
           flags: MessageFlags.Ephemeral,
         })
         .catch(() => {});
@@ -3621,6 +4004,7 @@ async function handleBudgetInteraction(interaction) {
       stmtResolvePending.run('ignored', ts, discordMsgId);
       stmtUpsertEmail.run(pending.email_message_id, 'ignored', null, ts);
       uiDrafts.delete(discordMsgId);
+      budgetRev += 1;
       await interaction.update({
         embeds: [buildResolvedEmbed('ignored', 'Skipped via Discord button — not added to Budget sheet.', null)],
         components: [],
@@ -3731,8 +4115,15 @@ async function handleBudgetInteraction(interaction) {
       structured.summary = `Transfer: ${amountNum.toLocaleString('en-US')} PKR (${draft.from_account} → ${draft.to_account})`;
     }
 
+    if (!claimPending(discordMsgId)) {
+      await interaction.reply({ content: '⏳ It’s already being saved, so nothing was added twice.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    budgetRev += 1;
+    // Kept, in case it has to be shown again
+    saveDraft(discordMsgId, { ...draft, unsure: false, amount_pkr: amountNum, date: isoDate, date_display: dateDisplay, month_tab: monthTab, notes, item: structured.entry_type === 'expense' ? structured.item : draft.item, person: structured.person || draft.person });
     // Immediately acknowledge modal and show saving spinner on the card
-    await interaction.deferUpdate();
+    await interaction.deferUpdate().catch(() => {});
     const savingEmbed = buildEmbed({
       title: '⏳ Saving to Budget Sheet...',
       description: structured.summary,
@@ -3759,19 +4150,10 @@ async function handleBudgetInteraction(interaction) {
     };
 
     try {
-      await postToN8nWithRetry(webhookPayload);
-      uiDrafts.delete(discordMsgId);
+      await postOnceToN8n(N8N_REPLY_WEBHOOK_URL, webhookPayload); // if it is uncertain, the answer or reopenStuckPending() settles it
     } catch (err) {
       console.error('[discord-bridge] Failed to deliver UI submit to n8n:', err.message);
-      // Restore buttons so user can retry cleanly
-      if (interaction.message) {
-        await interaction.message
-          .edit({
-            embeds: [buildClarifyEmbed(draft)],
-            components: buildClarifyComponents(discordMsgId, draft),
-          })
-          .catch(() => {});
-      }
+      reopenPending(discordMsgId, { why: 'Not saved. You can try again' });
       await interaction
         .followUp({
           content: `⚠️ Could not reach n8n (${err.message}). Your selections are still saved — try submitting again.`,
@@ -4092,13 +4474,26 @@ async function handleAssistantChatMessage(message) {
 // Shared by Discord and the app. say() and react() answer in Discord; every answer is also logged for the app.
 async function runAssistantChat({ logId, channelId, messageId, text: contentTrim, getAttachments, hasAttachments, say, react }) {
   const reply = async (payload, plainText = payload) => {
-    logAppMessage({ role: 'assistant', text: plainText, delivered: true });
-    await say(payload).catch(() => {});
+    logAppMessage({ role: 'assistant', text: plainText, delivered: true, channelId });
+    await say(typeof payload === 'string' ? `${channels.tag(channelId)}${payload}` : tagged(channelId, payload)).catch(() => {});
   };
 
   if (/^!(clear|reset)$/i.test(contentTrim)) {
     stmtClearAssistantMemory.run(channelId);
     await reply('🧹 Cleared rolling chat history. *(Your persistent Profile, Rules, Skills, and Reminders are intact!)*');
+    return;
+  }
+
+  const meant = hasAttachments ? null : budgetCardMeant(contentTrim, logId, channelId);
+  if (meant) {
+    stmtInsertAssistantMsg.run(channelId, 'user', contentTrim, nowIso());
+    react(meant.action === 'yes' ? '⏳' : '👍').catch(() => {});
+    try {
+      const { status } = await resolveApproval(meant.id, meant.action, { saidIn: channelId });
+      if (status === 'cancelled') tellChat('OK, I left your budget as it is.', channelId);
+    } catch (err) {
+      tellChat(err.message, channelId);
+    }
     return;
   }
 
@@ -4217,8 +4612,8 @@ async function runAssistantChat({ logId, channelId, messageId, text: contentTrim
     }
   }
 
-  const rows = stmtGetAssistantHistory.all(channelId, 8);
-  const history = rows.reverse().map((r) => ({ role: r.role, content: r.content }));
+  const rows = stmtGetAssistantHistory.all(channelId, 20);
+  const history = channels.history(channelId, rows.reverse().map((r) => ({ role: r.role, content: r.content })));
   const logSummary =
     extractedAttachments.length > 0
       ? `${effectiveMessage} [Attachments: ${extractedAttachments.map((a) => a.original_name || a.filename).join(', ')}]`
@@ -4238,19 +4633,20 @@ async function runAssistantChat({ logId, channelId, messageId, text: contentTrim
         history,
         context: getDuetContext(),
       },
-      N8N_ASSISTANT_WEBHOOK_URL
+      N8N_ASSISTANT_WEBHOOK_URL,
+      { wait: true }
     );
   } catch (err) {
     console.error('[discord-bridge] Failed to deliver assistant chat to n8n:', err.message);
     await react('⚠️').catch(() => {});
-    await reply(`⚠️ Could not reach assistant: ${err.message}`);
+    await reply(CANT_ANSWER);
   }
 }
 
 async function handleUniChannelReply(message) {
   const refId = message.reference?.messageId;
   if (!refId) return;
-  const uniTask = stmtGetUniTaskById.get(refId);
+  const uniTask = stmtGetUniTaskByCard.get(refId, refId);
   if (!uniTask) return;
 
   const hasAttachments = Boolean(message.attachments && message.attachments.size > 0);
@@ -4259,13 +4655,9 @@ async function handleUniChannelReply(message) {
 
   await message.react('⏳').catch(() => {});
   const payload = parseJsonSafe(uniTask.payload_json);
-  const existingAtts = Array.isArray(payload.attachments) ? payload.attachments : [];
   const newAtts = hasAttachments ? await downloadDiscordAttachments(message, 'uni') : [];
-  payload.attachments = [...existingAtts, ...newAtts];
-  if (textNote) {
-    payload.user_notes = [payload.user_notes || '', textNote].filter(Boolean).join('\n');
-  }
-  stmtUpdateUniTaskPayload.run(JSON.stringify(payload), nowIso(), refId);
+  // Read again: the files took a while, and something else may have changed since.
+  sync.note(uniTask.discord_message_id, (p) => { p.attachments = [...(Array.isArray(p.attachments) ? p.attachments : []), ...newAtts]; if (textNote) p.user_notes = [p.user_notes || '', textNote].filter(Boolean).join('\n'); });
   await swapPendingReaction(message.channelId, message.id, '📎', 'uni');
   const names = newAtts.map((a) => `\`${a.original_name || a.filename}\``).join(', ');
   await message
@@ -4465,6 +4857,8 @@ function startDiscord() {
         return;
       }
 
+      if (!claimPending(pending.discord_message_id)) return;
+      budgetRev += 1;
       await message.react('⏳').catch(() => {});
       stmtSetPendingReply.run(message.id, message.content, nowIso(), pending.discord_message_id);
 
@@ -4485,9 +4879,10 @@ function startDiscord() {
       };
 
       try {
-        await postToN8nWithRetry(webhookPayload);
+        await postOnceToN8n(N8N_REPLY_WEBHOOK_URL, webhookPayload);
       } catch (err) {
         console.error('[discord-bridge] Failed to deliver reply to n8n:', err.message);
+        reopenPending(pending.discord_message_id);
         await message.react('⚠️').catch(() => {});
         await message
           .reply('⚠️ Could not reach n8n to process your reply. Your request remains pending.')
@@ -4509,6 +4904,7 @@ function startDiscord() {
 // the workflows carry "app-<n>", which is swapped for the real one when the answer is posted.
 const appMirrors = new Map(); // "app-<n>" -> Promise of the Discord message, or null
 async function discordMessageId(id) {
+  if (id.startsWith('uni-')) return uniCardId(stmtGetUniTaskById.get(id) || { discord_message_id: id });
   if (!appMirrors.has(id)) return /^app-\d+$/.test(id) ? '' : id;
   const message = await appMirrors.get(id);
   return message?.id || '';
@@ -4525,8 +4921,8 @@ function searchHistory(query) {
     const at = Math.max(0, text.toLowerCase().indexOf(words[0]) - 200);
     return `${at ? '…' : ''}${text.slice(at, at + max)}${text.length > at + max ? '…' : ''}`;
   };
-  const messages = db.prepare(`SELECT id, role, kind, title, text, created_at FROM app_messages WHERE ${where("(title || ' ' || text)")} ORDER BY id DESC LIMIT 40`).all(...like)
-    .map((m) => ({ type: 'message', id: m.id, role: m.role, title: m.title, text: part(m.text), at: m.created_at }));
+  const messages = db.prepare(`SELECT id, role, kind, title, text, created_at, ch FROM app_messages WHERE ${where("(title || ' ' || text)")} ORDER BY id DESC LIMIT 40`).all(...like)
+    .map((m) => ({ type: 'message', id: m.id, role: m.role, title: m.title, text: part(m.text), at: m.created_at, ch: m.ch, ...(m.ch && !channels.ch(`toad:${m.ch}`) ? { archived: true } : {}) }));
   let tasks = [];
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'agent_tasks'").get()) {
     tasks = db.prepare(`SELECT id, goal, status, result, updated_at FROM agent_tasks WHERE ${where("(goal || ' ' || result)")} ORDER BY id DESC LIMIT 15`).all(...like)
@@ -4535,14 +4931,14 @@ function searchHistory(query) {
   return [...messages, ...tasks].sort((a, b) => b.at.localeCompare(a.at));
 }
 
-async function startAppChat({ text, attachments }) {
-  const channelId = resolveChannelIdByRole('assistant');
+async function startAppChat({ text, attachments, ch }) {
+  const channelId = channels.fromApp(ch, resolveChannelIdByRole('assistant'));
   const files = (Array.isArray(attachments) ? attachments : [])
     .filter((a) => a && typeof a === 'object' && workspaceFileRef(a.path || ''))
     .slice(0, 3);
   const contentTrim = String(text || '').trim().slice(0, 8000);
   if (!contentTrim && files.length === 0) throw Object.assign(new Error('Write a message first'), { statusCode: 400 });
-  const id = logAppMessage({ role: 'user', text: contentTrim, via: 'app', delivered: true });
+  const id = logAppMessage({ role: 'user', text: contentTrim, via: 'app', delivered: true, channelId });
 
   // The rest continues after the app has its answer; problems show up as a reply.
   void (async () => {
@@ -4551,7 +4947,7 @@ async function startAppChat({ text, attachments }) {
         const channel = await fetchTextChannel(channelId, 'assistant');
         const names = files.map((f) => f.original_name || f.filename).join(', ');
         let sent = null;
-        for (const chunk of chunkText(`📱 **You, from Toad:** ${contentTrim}${names ? `\n📎 ${names}` : ''}`)) {
+        for (const chunk of chunkText(`${channels.tag(channelId)}📱 **You, from Toad:** ${contentTrim}${names ? `\n📎 ${names}` : ''}`)) {
           sent = await channel.send({ content: chunk, allowedMentions: { parse: [] } });
         }
         return sent;
@@ -4577,15 +4973,19 @@ async function startAppChat({ text, attachments }) {
       });
     } catch (err) {
       console.error('[discord-bridge] App chat failed:', err);
-      logAppMessage({ role: 'assistant', text: `⚠️ Something went wrong: ${err.message}`, delivered: true });
+      logAppMessage({ role: 'assistant', text: `⚠️ Something went wrong: ${err.message}`, delivered: true, channelId });
     }
   })();
   return id;
 }
 
-// A finished voice call: a notice in the app, and one entry in the chat memory. One entry, not one per turn,
+let callAnswerDue = 0; // the app shows Toad as busy while an answer from a call that was hung up is still coming
+// A finished voice call: a notice in the app, which shows it as separate messages, and one entry in the chat memory. One entry, not one per turn,
 // because the next chat only sees the last 8 and a long call would push the typed chat out.
-function logCall({ seconds, turns }) {
+// `more` says an answer is still coming, and `after` that this is that answer.
+function logCall({ seconds, turns, more, after }) {
+  callAnswerDue = more === true ? Date.now() + 90000 : 0;
+  if (after === true && Array.isArray(turns) && !turns.length) return null;
   const said = (Array.isArray(turns) ? turns : [])
     .map((t) => ({ role: t?.role, text: typeof t?.text === 'string' ? t.text.trim() : '' }))
     .filter((t) => ['user', 'assistant'].includes(t.role) && t.text);
@@ -4596,7 +4996,7 @@ function logCall({ seconds, turns }) {
     return text.length > max ? `(start of the call cut)\n${text.slice(-max)}` : text;
   };
   const length = Math.max(0, Math.round(Number(seconds) || 0));
-  const title = `Call, ${length < 60 ? `${length} sec` : `${Math.round(length / 60)} min`}`;
+  const title = after === true ? 'Call, afterwards' : `Call, ${length < 60 ? `${length} sec` : `${Math.round(length / 60)} min`}`;
   const logged = logAppMessageOnce({ kind: 'notice', title, text: lines(said, 'You', 'Toad', 12000), via: 'app', delivered: true });
   if (logged.fresh) {
     const channelId = resolveChannelIdByRole('assistant');
@@ -4609,7 +5009,400 @@ function logCall({ seconds, turns }) {
   return logged.id;
 }
 
+/* ── Budget and university work in the app ── */
+const httpError = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+const plainText = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const SAVING_MS = 2 * 60 * 1000; // a save that takes longer than this probably failed
+
+const BUDGET_MONTH = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) 20\d\d$/;
+
+// Only the parts the app shows. Amounts are numbers, so the app decides how they look.
+async function getAppBudget(month, maxAge, last = false) {
+  if (month && !BUDGET_MONTH.test(month)) throw httpError(400, 'Choose a month');
+  const asked = Date.now();
+  const s = last ? budgetCache.data : await fetchBudgetSummary(!month && budgetCache.fetchedAt === 0, month, maxAge);
+  const pending = db.prepare("SELECT * FROM pending_clarifications WHERE status IN ('pending', 'saving') ORDER BY created_at DESC LIMIT 40").all()
+    // An empty card from /entry in Discord isn't a question. One being saved for the first time isn't one either.
+    .filter((p) => !(p.email_message_id.startsWith('manual-') && p.status === 'pending'))
+    .map((p) => {
+      const d = getDraft(p);
+      const late = Date.now() - Date.parse(p.updated_at) > SAVING_MS;
+      return {
+        id: p.discord_message_id, at: p.created_at, state: p.status === 'pending' ? (d.unsure ? 'unsure' : 'open') : late ? 'unsure' : 'saving',
+        entry_type: d.entry_type, amount: d.amount_pkr, date: d.date, from: d.sender, item: d.item, category: d.category, account: d.account,
+        from_account: d.from_account, to_account: d.to_account, person: d.person, lending_type: d.lending_type, notes: d.notes, question: d.question,
+      };
+    });
+  // fetchBudgetSummary answers with an older or another month's numbers when the sheet can't be read.
+  const right = s && (!month || s.month_tab === month);
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+  const list = (v) => (Array.isArray(v) ? v : []);
+  return {
+    options: { categories: EXPENSE_CATEGORIES, accounts: ACCOUNTS, lending_types: LENDING_TYPES },
+    today: todayIso(),
+    pending,
+    budget: !right ? null : {
+      month: s.month_tab,
+      stale: !month && budgetCache.fetchedAt < asked - 60000,
+      income: num(s.overview?.income_num), expenses: num(s.overview?.expenses_num), saved: num(s.overview?.net_saved_num), worth: num(s.overview?.net_worth_num),
+      accounts: list(s.accounts_list).map((a) => ({ name: a.name, balance: num(a.balance_num) })),
+      categories: list(s.categories).filter((c) => num(c.spent_num) > 0).map((c) => ({ name: c.name, spent: num(c.spent_num), entries: num(c.entries) })),
+      owed_to_you: num(s.iou_totals?.owed_to_you_num), you_owe: num(s.iou_totals?.you_owe_num),
+      people: list(s.ious).filter((p) => num(p.net_balance_num) !== 0).slice(0, 20).map((p) => ({ name: p.person, net: num(p.net_balance_num) })),
+      spent: list(s.recent_expenses).slice(0, 30).map((e) => ({ date: e.date, title: e.item || e.category, sub: [e.category, e.account].filter(Boolean).join(' · '), amount: num(e.amount_num) })),
+      moved: list(s.recent_transfers).slice(0, 15).map((e) => ({ date: '', title: `${e.from_account} to ${e.to_account}`, sub: e.notes || '', amount: num(e.amount_num) })),
+      lent: list(s.recent_lending).slice(0, 15).map((e) => ({ date: e.date, title: e.person, sub: [e.type, e.account].filter(Boolean).join(' · '), amount: num(e.amount_num) })),
+    },
+  };
+}
+
+// The same numbers in words, for chat, calls and tasks. They are copied from the sheet, never worked out by the AI.
+async function getBudgetText(month, maxAge, last) {
+  const { budget: b, pending } = await getAppBudget(month, maxAge, last);
+  if (!b) return '';
+  const rs = (n) => `${n < 0 ? '-' : ''}Rs ${Math.abs(Math.round(n)).toLocaleString('en-US')}`;
+  const list = (items, show) => items.map((x) => `- ${show(x)}`).join('\n') || '- none';
+  const row = (x) => `${[x.date, plainText(x.title, 60), plainText(x.sub, 60)].filter(Boolean).join(', ')}: ${rs(x.amount)}`;
+  return [
+    `Month: ${b.month}${b.stale ? ' (the sheet could not be read just now, so these numbers are older)' : ''}`,
+    `Came in ${rs(b.income)}, spent ${rs(b.expenses)}, left over ${rs(b.saved)}. Everything together: ${rs(b.worth)}`,
+    `Account balances now:\n${list(b.accounts, (a) => `${a.name}: ${rs(a.balance)}`)}`,
+    `Spent this month by category:\n${list(b.categories, (c) => `${c.name}: ${rs(c.spent)}`)}`,
+    `Lending: others owe them ${rs(b.owed_to_you)}, they owe ${rs(b.you_owe)}\n${list(b.people, (p) => `${plainText(p.name, 60)} ${p.net > 0 ? 'owes them' : 'is owed'} ${rs(Math.abs(p.net))}`)}`,
+    `Latest spending:\n${list(b.spent.slice(0, 15), row)}`,
+    `Latest moves between accounts:\n${list(b.moved.slice(0, 5), row)}`,
+    `Payments waiting to be sorted in the app: ${pending.length}`,
+  ].join('\n');
+}
+
+// Same checks and same workflow as the Discord form. Nothing here is guessed: every choice comes from the owner.
+function cleanBudgetEntry(e = {}) {
+  const amount = Math.round(Number(e.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) throw httpError(400, 'Write an amount above zero');
+  const date = String(e.date || '');
+  const day = new Date(`${date}T00:00:00Z`);
+  if (!/^20\d\d-\d\d-\d\d$/.test(date) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) throw httpError(400, 'Choose a date');
+  const pick = (v, list, message) => matchList(v, list, '') || (() => { throw httpError(400, message); })();
+  // Some of these words come from emails. The sheet must not run them as a formula.
+  const words = (v, max) => plainText(v, max).replace(/^[=+@-]+\s*/, '');
+  const type = pick(e.entry_type, ['expense', 'lending', 'transfer'], 'Choose what kind of entry this is');
+  const { isoDate, monthTab, dateDisplay } = formatDateMeta(date);
+  const pkr = `${amount.toLocaleString('en-US')} PKR`;
+  const out = {
+    entry_type: type, date: isoDate, date_display: dateDisplay, month_tab: monthTab, sender: '', category: 'Other / Misc', account: '',
+    from_account: '', to_account: '', person: '', lending_type: '', amount_pkr: amount, amount: pkr, item: '', summary: '',
+    action_required: false, priority: 'low', needs_clarification: false, clarification_question: '', notes: words(e.notes, 300),
+  };
+  if (type === 'transfer') {
+    out.from_account = pick(e.from_account, ACCOUNTS, 'Choose where the money came from');
+    out.to_account = pick(e.to_account, ACCOUNTS, 'Choose where the money went');
+    if (out.from_account === out.to_account) throw httpError(400, 'Choose two different accounts');
+    out.item = `${out.from_account} -> ${out.to_account}`;
+    out.summary = `Transfer: ${pkr} (${out.from_account} → ${out.to_account})`;
+    return out;
+  }
+  out.account = pick(e.account, ACCOUNTS, 'Choose an account');
+  if (type === 'lending') {
+    out.person = words(e.person, 80);
+    if (!out.person) throw httpError(400, 'Write who it was with');
+    out.lending_type = pick(e.lending_type, LENDING_TYPES, 'Choose what happened');
+    out.item = `${out.lending_type} - ${out.person}`;
+    out.summary = `${out.lending_type}: ${pkr} (${out.person}) via ${out.account}`;
+    return out;
+  }
+  out.category = pick(e.category, EXPENSE_CATEGORIES, 'Choose a category');
+  out.item = words(e.item, 120);
+  if (!out.item) throw httpError(400, 'Write what it was for');
+  out.summary = `${out.category} — ${pkr} (${out.item}) via ${out.account}`;
+  return out;
+}
+
+// The month from the sheet right now. Unlike fetchBudgetSummary it never answers with older numbers.
+async function readBudgetNow(month) {
+  let s = null;
+  try {
+    const res = await fetch(`${N8N_SUMMARY_WEBHOOK_URL}?month=${encodeURIComponent(month)}`, { headers: { 'X-Bridge-Secret': BRIDGE_SHARED_SECRET }, signal: AbortSignal.timeout(15000) });
+    if (res.ok) s = await res.json();
+  } catch {
+    // Handled below.
+  }
+  if (s?.ok !== true || s.month_tab !== month) throw httpError(502, `The ${month} page of the budget sheet can't be read right now`);
+  if (!Array.isArray(s.income_rows)) throw httpError(502, 'WF6 is an older version, so the budget can\'t be changed yet');
+  return s;
+}
+
+const budgetCardsOpen = (except = '') => db.prepare("SELECT id, payload_json FROM pending_approvals WHERE action_type = 'budget_change' AND status IN ('pending', 'executing')").all()
+  .filter((a) => a.id !== except).flatMap((a) => parseJsonSafe(a.payload_json).signatures || []);
+
+const budget = createBudgetChanges({
+  read: readBudgetNow,
+  clean: cleanBudgetEntry,
+  account: (v) => matchList(v, ACCOUNTS, '') || (() => { throw httpError(400, `The account must be one of: ${ACCOUNTS.join(', ')}`); })(),
+  today: todayIso,
+  waiting: () => db.prepare("SELECT * FROM pending_clarifications WHERE status = 'pending' AND email_message_id NOT LIKE 'manual-%' ORDER BY created_at DESC LIMIT 40").all()
+    .map((p) => { const d = getDraft(p); return { id: p.discord_message_id, amount: d.amount_pkr, date: d.date, from: d.sender, item: d.item, account: d.account, notes: d.notes }; }),
+  cards: budgetCardsOpen,
+  save: (e) => saveBudgetEntry({ ...e, waitMs: Number(process.env.BUDGET_WAIT_MS) || 25000 }),
+});
+
+// What an approval card stores and shows. Built from the sheet, whatever the caller sent along.
+async function budgetCard(changes) {
+  const p = await budget.plan(changes);
+  return { changes: p.changes, lines: p.lines, notes: p.notes, balances: p.balances, signatures: p.ops.map(signature) };
+}
+const describeBudgetCard = (p) => [(p.lines || []).map((l, i) => `${i + 1}. ${l}`).join('\n'), (p.notes || []).join('\n'), p.balances?.length ? `Balances after:\n${p.balances.join('\n')}` : ''].filter(Boolean).join('\n\n');
+
+// Says something in the assistant chat, or in a topic channel, in the app and in Discord, and remembers it.
+function tellChat(text, from = '', { memory = text, ...how } = {}) {
+  const channelId = channels.isTopic(from) ? from : resolveChannelIdByRole('assistant');
+  logAppMessage({ role: 'assistant', text, delivered: true, channelId, ...how });
+  remember(channelId, 'assistant', memory);
+  if (!getClientForRole('assistant').connected) return;
+  fetchTextChannel(channelId, 'assistant')
+    .then(async (channel) => { for (const content of chunkText(`${channels.tag(channelId)}${text}`, 1900)) await channel.send({ content, allowedMentions: { parse: [] } }); })
+    .catch((err) => console.warn('[discord-bridge] Not posted to Discord:', err.message));
+}
+
+// "yes" typed in the chat right after a budget card counts as a tap on it, but only if it can't mean anything else.
+function budgetCardMeant(text, logId, channelId) {
+  const word = String(text).trim().replace(/[\s.!]+$/, '').toLowerCase();
+  const action = /^(yes|yes please|yep|yeah|confirm|approve|go ahead|do it|yes do it|haan|han|ji|jee)$/.test(word) ? 'yes' : /^(no|nope|cancel|don['’]?t|nahi|nahin)$/.test(word) ? 'no' : '';
+  if (!action) return null;
+  // Discord shows the cards of every channel in one place, so there all of them count.
+  const inApp = db.prepare('SELECT via FROM app_messages WHERE id = ?').get(logId)?.via === 'app';
+  const ch = channels.ch(channelId);
+  const open = db.prepare("SELECT * FROM pending_approvals WHERE status = 'pending' ORDER BY created_at DESC").all().filter((a) => (!inApp || channels.ch(a.channel_id) === ch) && Date.now() - Date.parse(a.created_at) < 30 * 60 * 1000);
+  if (open.length !== 1 || open[0].action_type !== 'budget_change') return null;
+  if (db.prepare("SELECT 1 FROM app_messages WHERE (? OR ch = ?) AND role = 'user' AND id < ? AND created_at > ?").get(inApp ? 0 : 1, ch, logId, open[0].created_at)) return null;
+  try {
+    if (db.prepare("SELECT 1 FROM agent_tasks WHERE status = 'waiting'").get()) return null; // could be the answer to that question
+  } catch {
+    // No tasks yet.
+  }
+  return { id: open[0].id, action };
+}
+
+// One try only. A second one after a timeout could put the entry in the sheet twice.
+async function postOnceToN8n(url, body) {
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Bridge-Secret': BRIDGE_SHARED_SECRET },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (err) {
+    if (err.cause?.code === 'ECONNREFUSED') throw httpError(502, 'n8n is not running');
+    return false; // it may have arrived
+  }
+  if (!res.ok) throw httpError(502, `n8n answered HTTP ${res.status}`);
+  return true;
+}
+const waitFor = async (check, ms = 12000) => {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    if (check()) return true;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return check();
+};
+
+// change: one exact row to correct or clear, already checked by budget.js. WF3 checks the row again before touching it.
+const budgetErrors = new Map(); // entry id -> why WF3 did not write it
+async function saveBudgetEntry({ pending_id: pendingId, key, entry, change, waitMs }) {
+  const structured = change ? { ...change } : cleanBudgetEntry(entry);
+  if (!pendingId && !/^[\w-]{8,60}$/.test(key || '')) throw httpError(400, 'key is required');
+  const id = pendingId ? String(pendingId) : `toad-${key}`;
+  const old = stmtGetPendingById.get(id);
+  if (pendingId && !old) throw httpError(404, 'That entry is gone');
+  const saved = () => stmtGetPendingById.get(id)?.status === 'resolved';
+  const over = () => budgetErrors.has(id) || ['resolved', 'failed'].includes(stmtGetPendingById.get(id)?.status);
+  budgetErrors.delete(id);
+  const outcome = async () => {
+    await waitFor(over, waitMs);
+    const error = saved() ? '' : budgetErrors.get(id);
+    budgetErrors.delete(id);
+    return { saved: saved(), ...(error ? { error } : {}) };
+  };
+  if (old && ['resolved', 'ignored'].includes(old.status)) {
+    if (!pendingId && old.status === 'resolved') return { saved: true }; // the same tap, sent again
+    throw httpError(409, 'That entry was already handled');
+  }
+  if (old?.status === 'saving' && (!pendingId || Date.now() - Date.parse(old.updated_at) < SAVING_MS)) return { saved: await waitFor(saved) };
+  const ts = nowIso();
+  const emailId = old ? old.email_message_id : `manual-${id}`;
+  if (!old) stmtInsertPending.run(id, emailId, resolveChannelIdByRole('budget'), JSON.stringify({ ...structured, _manual: true }), ts, ts);
+  if (old?.status === 'pending' ? !claimPending(id) : false) throw httpError(409, 'That entry is already being saved');
+  stmtResolvePending.run('saving', ts, id);
+  if (old) structured.sender = getDraft(old).sender;
+  else structured.sender = 'Toad';
+  try {
+    await postOnceToN8n(N8N_REPLY_WEBHOOK_URL, {
+      discord_message_id: id,
+      reply_message_id: null,
+      channel_id: old?.channel_id || resolveChannelIdByRole('budget'),
+      user_id: 'toad',
+      user_reply: `[UI Submit] ${structured.summary}`,
+      message_id: emailId,
+      structured_override: { ...structured, message_id: emailId, discord_message_id: id },
+      pending_record: { discord_message_id: id, email_message_id: emailId, message_id: emailId, extracted: structured, extracted_json: structured },
+    });
+  } catch (err) {
+    stmtResolvePending.run(old ? 'pending' : 'failed', nowIso(), id); // nothing was written, so it can be tried again
+    throw err;
+  }
+  return outcome();
+}
+
+// Changes a card in Discord to match what was done in the app. Discord being down is fine.
+function updateDiscordCard(role, channelId, messageId, embed) {
+  if (!channelId || !getClientForRole(role).connected) return;
+  fetchTextChannel(channelId, role)
+    .then((channel) => channel.messages.fetch(messageId))
+    .then((message) => message.edit({ embeds: [embed], components: [] }))
+    .catch(() => {});
+}
+
+function skipBudgetEntry(id) {
+  const row = stmtGetPendingById.get(id);
+  if (!row) throw httpError(404, 'That entry is gone');
+  if (!['pending', 'saving'].includes(row.status) || (row.status === 'saving' && Date.now() - Date.parse(row.updated_at) < SAVING_MS)) throw httpError(409, 'That entry was already handled');
+  const ts = nowIso();
+  stmtResolvePending.run('ignored', ts, id);
+  stmtUpsertEmail.run(row.email_message_id, 'ignored', null, ts);
+  uiDrafts.delete(id);
+  budgetRev += 1;
+  updateDiscordCard('budget', row.channel_id, id, buildResolvedEmbed('ignored', 'Skipped in Toad, not added to the Budget sheet.', null));
+}
+
+// The newest personal datesheet, for the University screen. Its exams can be put on the list once.
+function getAppExams() {
+  const job = db.prepare("SELECT * FROM workspace_jobs WHERE kind = 'datesheet' AND status = 'ready' ORDER BY created_at DESC LIMIT 1").get();
+  const p = parseJsonSafe(job?.payload_json);
+  const exams = (Array.isArray(p.exams) ? p.exams : []).filter((e) => e && typeof e === 'object');
+  // After the last exam there is nothing left to offer.
+  if (!exams.length || !exams.some((e) => String(e.date || '') >= todayIso())) return null;
+  return {
+    id: job.id, asked: Boolean(examsCard(p)), planning: uniBusy(job.id, 'plan'),
+    exams: exams.slice(0, 30).map((e) => ({ course: quoted(e.course, 80) || 'Exam', date: plainText(e.date, 10), day: plainText(e.day, 12), time: plainText(e.time, 40), room: plainText(e.room, 60) })),
+  };
+}
+// The card for adding them, unless it was turned down or failed.
+const examsCard = (payload) => {
+  const a = payload.exams_card ? stmtGetApprovalById.get(payload.exams_card) : null;
+  return a && ['pending', 'executing', 'approved'].includes(a.status) ? a : null;
+};
+async function askToAddExams(job, channelId) {
+  const p = parseJsonSafe(job.payload_json);
+  const exams = Array.isArray(p.exams) ? p.exams : [];
+  if (exams.length === 0) throw httpError(400, 'No exam dates were found in that datesheet');
+  const card = examsCard(p);
+  if (card) throw httpError(409, card.status === 'approved' ? 'Those exams are already on your list' : 'There is already a card waiting for your yes');
+  const tasks = exams.map((ex) => ({
+    title: `[Exam] ${ex.course || 'Course'}${ex.time ? ` (${ex.time})` : ''}`,
+    due_date: ex.date || '',
+    notes: [ex.day ? `Day: ${ex.day}` : '', ex.time ? `Time: ${ex.time}` : '', ex.room ? `Room: ${ex.room}` : ''].filter(Boolean).join(' | '),
+  }));
+  const made = await createApprovalCard({
+    channelId, actionType: 'create_batch_tasks', title: `Add ${tasks.length} Personal Exams to Google Tasks`,
+    summary: 'Confirm to add these exams to your Google Tasks list.', payload: { tasks },
+    request: 'Add every exam from my personal datesheet to my Google Tasks.',
+    mustAsk: true, // the exams come from a file
+  });
+  db.prepare("UPDATE workspace_jobs SET payload_json = json_set(payload_json, '$.exams_card', ?) WHERE id = ?").run(made.approval_id, job.id);
+  return made;
+}
+async function askForStudyPlan(job, channelId) {
+  const p = parseJsonSafe(job.payload_json);
+  if (uniBusy(job.id, 'plan')) throw httpError(409, 'Toad is already working on that');
+  uniWork.set(`${job.id}:plan`, Date.now());
+  try {
+    await postOnceToN8n(N8N_DUET_WORKER_WEBHOOK_URL, {
+      mode: 'study_plan', job_id: job.id, channel_id: channelId, datesheet_markdown: p.personal_markdown || '', exams: Array.isArray(p.exams) ? p.exams : [], context: getDuetContext(),
+    });
+  } catch (err) {
+    uniWork.delete(`${job.id}:plan`);
+    throw err;
+  }
+}
+
+const uniDrafts = new Map(); // "<card>:draft" -> how saving it in Gmail went
+const uniWork = new Map(); // "<card>:<mode>" -> when the app asked for it
+const UNI_WORK_MS = 10 * 60 * 1000;
+const uniBusy = (id, kind) => Date.now() - (uniWork.get(`${id}:${kind}`) || 0) < UNI_WORK_MS;
+const UNI_MODES = { kickstart: 'uni_kickstart', notes: 'uni_notes', subtasks: 'uni_subtasks' };
+function getAppUni() {
+  return db.prepare("SELECT * FROM uni_tasks WHERE status = 'open' ORDER BY created_at DESC LIMIT 60").all().map((r) => {
+    const t = parseJsonSafe(r.payload_json);
+    const url = String(t.classroom_url || '');
+    return {
+      id: r.discord_message_id,
+      google_id: r.google_task_id || '',
+      title: plainText(t.title, 200) || 'University task',
+      course: plainText(t.course, 80), type: plainText(t.type, 40), priority: plainText(t.priority, 20).toLowerCase(), due: plainText(t.due_date, 40), time: plainText(t.due_time, 5),
+      summary: String(t.summary || '').trim().slice(0, 1500),
+      from: plainText(t.sender || t.sender_email, 120), to: plainText(t.sender_email, 120),
+      subject: plainText(t.subject || t.title, 150), reply: String(t.suggested_reply || '').slice(0, 2000),
+      url: /^https:\/\/[\w.-]+\.google\.com\//.test(url) ? url.slice(0, 500) : '',
+      files: (Array.isArray(t.attachments) ? t.attachments : []).map((a) => plainText(a?.original_name || a?.filename, 120)).filter(Boolean).slice(0, 8),
+      busy: Object.keys(UNI_MODES).filter((k) => uniBusy(r.discord_message_id, k)),
+      at: r.created_at,
+    };
+  });
+}
+
+async function runUniAction(id, action, body) {
+  const row = stmtGetUniTaskById.get(id);
+  if (!row) throw httpError(404, 'That task is gone');
+  if (row.status !== 'open') throw httpError(409, 'That task was already handled');
+  const task = parseJsonSafe(row.payload_json);
+  if (action === 'dismiss') {
+    dismissUniTask(row, 'Dismissed in Toad.');
+    return { done: true };
+  }
+  if (action === 'done') {
+    await finishUniTask(row).catch(() => { throw httpError(502, 'Google Tasks couldn’t be updated, so it isn’t marked as done. Try again in a minute'); });
+    return { done: true };
+  }
+  if (action === 'draft') {
+    const subject = plainText(body.subject, 150);
+    const reply = String(body.text || '').trim().slice(0, 5000);
+    if (!subject || !reply) throw httpError(400, 'Write a subject and a message');
+    uniDrafts.delete(`${id}:draft`);
+    await postOnceToN8n(N8N_UNI_ACTION_WEBHOOK_URL, {
+      action: 'draft_reply', discord_message_id: id, email_id: row.email_id || '', thread_id: task.thread_id || '', sender_email: task.sender_email || '', subject, title: task.title || '', reply_text: reply,
+    });
+    const key = `${id}:draft`;
+    await waitFor(() => uniDrafts.has(key), 25000);
+    const said = uniDrafts.get(key);
+    uniDrafts.delete(key);
+    if (said && !said.ok) throw httpError(502, 'Gmail didn’t save the draft. Try again in a minute');
+    return { done: Boolean(said) };
+  }
+  if (uniBusy(id, action)) throw httpError(409, 'Toad is already working on that');
+  uniWork.set(`${id}:${action}`, Date.now());
+  try {
+    await postOnceToN8n(N8N_DUET_WORKER_WEBHOOK_URL, {
+      mode: UNI_MODES[action], discord_message_id: id, channel_id: row.channel_id, task,
+      attachments: Array.isArray(task.attachments) ? task.attachments : [], context: getDuetContext(),
+    });
+  } catch (err) {
+    uniWork.delete(`${id}:${action}`);
+    throw err;
+  }
+  return { done: false };
+}
+// Work asked for in the app is answered in the app too, not only under the card in Discord.
+function takeUniWork(cardId) {
+  const asked = Object.keys(UNI_MODES).filter((k) => uniBusy(cardId, k));
+  // Cards don't say which work an answer belongs to. The oldest one is the best guess.
+  const first = asked.sort((a, b) => uniWork.get(`${cardId}:${a}`) - uniWork.get(`${cardId}:${b}`))[0];
+  if (first) uniWork.delete(`${cardId}:${first}`);
+  return Boolean(first);
+}
+
 const server = http.createServer(async (req, res) => {
+  let inApp = false; // the app has this message, even if Discord fails after that
   try {
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = url.pathname;
@@ -4650,7 +5443,7 @@ const server = http.createServer(async (req, res) => {
         });
         return sendJson(res, 200, { ok: true, saved: [], pending_approval: true, ...created });
       }
-      const saved = applyDuetMemoryUpdates(body);
+      const saved = applyDuetMemoryUpdates(body, channelId);
       return sendJson(res, 200, {
         ok: true,
         saved,
@@ -4667,10 +5460,14 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, results: searchHistory(url.searchParams.get('q')) });
     }
 
+    if (req.method === 'GET' && pathname === '/app/busy') {
+      return sendJson(res, 200, { ok: true, busy: anyBusy() });
+    }
+
     if (req.method === 'POST' && pathname === '/app/erase') {
       const body = await readJsonBody(req);
       if (body.confirm !== 'DELETE') return sendJson(res, 400, { ok: false, error: 'Not confirmed' });
-      if (getAppState().busy) return sendJson(res, 409, { ok: false, error: 'An answer is still being written' });
+      if (anyBusy()) return sendJson(res, 409, { ok: false, error: 'An answer is still being written' });
       const deleted = eraseBridge(db, { reminders: body.reminders === true, backups: body.backups === true, backupDir: BACKUP_DIR, reseed: seedDuetDefaults });
       return sendJson(res, 200, { ok: true, deleted });
     }
@@ -4679,8 +5476,81 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, id: await startAppChat(await readJsonBody(req, 5 * 1024 * 1024)) });
     }
 
+    // The only way to change what is allowed without asking. toad-app calls it for the signed-in user.
+    if (req.method === 'POST' && pathname === '/app/permissions') {
+      const body = await readJsonBody(req);
+      permissions.set(body.action_type, body.on);
+      return sendJson(res, 200, { ok: true, permissions: permissions.list() });
+    }
+    if (req.method === 'POST' && pathname === '/app/channels') {
+      return sendJson(res, 200, { ok: true, id: channels.create(await readJsonBody(req)) });
+    }
+    if (req.method === 'POST' && pathname === '/app/channels/dismiss') {
+      channels.dismissIdea((await readJsonBody(req)).name);
+      return sendJson(res, 200, { ok: true });
+    }
+    const appChannel = pathname.match(/^\/app\/channels\/(\d{1,15})$/);
+    if (req.method === 'POST' && appChannel) {
+      channels.update(appChannel[1], await readJsonBody(req));
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (req.method === 'POST' && pathname === '/app/call-log') {
       return sendJson(res, 200, { ok: true, id: logCall(await readJsonBody(req, 1024 * 1024)) });
+    }
+
+    if (req.method === 'GET' && pathname === '/app/budget') {
+      return sendJson(res, 200, { ok: true, ...(await getAppBudget(url.searchParams.get('month') || '')) });
+    }
+    if (req.method === 'GET' && pathname === '/budget/text') {
+      const month = url.searchParams.get('month') || '';
+      const text = await orLast(getBudgetText(month, Number(url.searchParams.get('age')) * 1000 || undefined), url.searchParams.get('wait'), () => budgetCache.data && !month && getBudgetText('', 0, true));
+      return text ? sendJson(res, 200, { ok: true, text }) : sendJson(res, 502, { ok: false, error: 'The budget sheet can\u2019t be read right now, or it has no page for that month' });
+    }
+    if (req.method === 'GET' && pathname === '/budget/entries') {
+      const month = url.searchParams.get('month') || '';
+      if (month && !BUDGET_MONTH.test(month)) throw httpError(400, 'Write the month like Dec 2026');
+      return sendJson(res, 200, { ok: true, text: await budget.find(month, url.searchParams.get('q') || '') });
+    }
+    // What a change would do, without doing it.
+    if (req.method === 'POST' && pathname === '/budget/plan') {
+      const { changes } = await readJsonBody(req);
+      const p = await budget.plan(changes);
+      return sendJson(res, 200, { ok: true, changes: p.changes, lines: p.lines, notes: p.notes, similar: p.similar, balances: p.balances });
+    }
+    // Which of these emails were not handled yet.
+    if (req.method === 'POST' && pathname === '/emails/unseen') {
+      const { ids } = await readJsonBody(req);
+      if (!Array.isArray(ids)) throw httpError(400, 'ids is required');
+      return sendJson(res, 200, { ok: true, ids: ids.map(String).filter((id) => !stmtGetEmail.get(id)) });
+    }
+    // Told by the app service, which is the one that sends notifications.
+    if (req.method === 'POST' && pathname === '/watch/report') {
+      const { push } = await readJsonBody(req);
+      if (!['ok', 'failing', 'gone'].includes(push)) throw httpError(400, 'Unknown state');
+      watch.report('push', push);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && pathname === '/app/budget/entry') {
+      return sendJson(res, 200, { ok: true, ...(await saveBudgetEntry(await readJsonBody(req))) });
+    }
+    const appSkip = pathname.match(/^\/app\/budget\/([\w-]{1,80})\/skip$/);
+    if (req.method === 'POST' && appSkip) {
+      skipBudgetEntry(appSkip[1]);
+      return sendJson(res, 200, { ok: true });
+    }
+    const appUni = pathname.match(/^\/app\/uni\/([\w-]{1,80})\/(done|dismiss|draft|kickstart|notes|subtasks)$/);
+    if (req.method === 'POST' && appUni) {
+      return sendJson(res, 200, { ok: true, ...(await runUniAction(appUni[1], appUni[2], await readJsonBody(req))) });
+    }
+
+    const appExams = pathname.match(/^\/app\/exams\/([\w-]{1,64})\/(add|plan)$/);
+    if (req.method === 'POST' && appExams) {
+      const job = stmtGetWorkspaceJobById.get(appExams[1]);
+      if (job?.kind !== 'datesheet') throw httpError(404, 'That datesheet is gone');
+      if (appExams[2] === 'add') await askToAddExams(job, resolveChannelIdByRole('assistant')); // where its card shows in the app
+      else await askForStudyPlan(job, resolveChannelIdByRole('assistant'));
+      return sendJson(res, 200, { ok: true });
     }
 
     const appApproval = pathname.match(/^\/app\/approvals\/([\w-]+)$/);
@@ -4748,8 +5618,10 @@ const server = http.createServer(async (req, res) => {
       const botRole = body.channel_role === 'assistant' ? 'assistant' : 'uni';
       const targetChannelId = body.channel_id || resolveChannelIdByRole(botRole);
       const needsCourses = Boolean(body.needs_courses);
-      const logged = isAssistantChannel(targetChannelId)
-        ? logAppMessageOnce({
+      const inChat = isAssistantChannel(targetChannelId);
+      const logged = logAppMessageOnce({
+            // One that came by email isn't an answer to anything.
+            ...(inChat ? { channelId: targetChannelId } : { kind: 'notice' }),
             title: body.title || 'Your datesheet',
             text: needsCourses
               ? 'I got the datesheet, but your courses aren’t saved yet. Send me your courses and sections, or set them on the card in Discord.'
@@ -4757,9 +5629,13 @@ const server = http.createServer(async (req, res) => {
                   .filter(Boolean)
                   .join('\n\n') || 'Your datesheet is ready.',
             files: body.files,
-          })
-        : null;
-      const channel = await fetchTextChannel(targetChannelId, botRole);
+          });
+      inApp = true;
+      const keepJob = (channelId, messageId) => stmtUpsertWorkspaceJob.run(jobId, 'datesheet', channels.isTopic(targetChannelId) ? targetChannelId : channelId, messageId, body.file_path ? String(body.file_path) : null,
+        JSON.stringify(body.job_payload || {}), needsCourses ? 'awaiting_courses' : 'ready', nowIso(), nowIso());
+      keepJob(targetChannelId, null); // also when Discord is down, so the app can use it
+      const channel = await fetchTextChannel(targetChannelId, botRole).catch(() => null);
+      if (!channel) return sendJson(res, 200, { ok: true, job_id: jobId, discord: false });
       const files = buildDiscordFileAttachments(body.files);
 
       const embed = buildEmbed({
@@ -4804,20 +5680,9 @@ const server = http.createServer(async (req, res) => {
             ),
           ];
 
-      const sent = await channel.send({ embeds: [embed], components, ...(files.length > 0 ? { files } : {}) });
-      if (logged) stmtMarkAppMessageDelivered.run(logged.id);
-      const ts = nowIso();
-      stmtUpsertWorkspaceJob.run(
-        jobId,
-        'datesheet',
-        channel.id,
-        sent.id,
-        body.file_path ? String(body.file_path) : null,
-        JSON.stringify(body.job_payload || {}),
-        needsCourses ? 'awaiting_courses' : 'ready',
-        ts,
-        ts
-      );
+      const sent = await channel.send({ ...tagged(targetChannelId), embeds: [embed], components, ...(files.length > 0 ? { files } : {}) });
+      stmtMarkAppMessageDelivered.run(logged.id);
+      keepJob(channel.id, sent.id);
       return sendJson(res, 200, { ok: true, job_id: jobId, discord_message_id: sent.id, channel_id: channel.id });
     }
 
@@ -4825,7 +5690,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       if (!body.task?.id) return sendJson(res, 400, { ok: false, error: 'task is required' });
       const channel = await fetchTextChannel(body.channel_id || resolveChannelIdByRole('assistant'), 'assistant');
-      const payload = buildAgentTaskMessage(body.task, body.moved === true);
+      const payload = tagged(body.channel_id, buildAgentTaskMessage(body.task, body.moved === true));
       if (body.message_id) {
         const existing = await channel.messages.fetch(String(body.message_id)).catch(() => null);
         if (existing) {
@@ -4847,6 +5712,10 @@ const server = http.createServer(async (req, res) => {
         summary: body.summary || 'Review and confirm before execution.',
         payload: body.payload || {},
         request: body.request || '',
+        own: typeof body.own === 'string' ? body.own.trim() : '',
+        // The caller has to say that no file, email or web text was involved. One that says nothing gets an ordinary card,
+        // and so does one whose own check already had doubts.
+        mustAsk: body.from_files !== false || Boolean(body.outside) || ![undefined, null, 'match'].includes(body.checked),
       });
       return sendJson(res, 200, { ok: true, ...created });
     }
@@ -4861,6 +5730,8 @@ const server = http.createServer(async (req, res) => {
       const ok = body.ok !== false;
       const detail = String(body.detail || (ok ? 'Action executed successfully.' : 'Execution failed.'));
       stmtUpdateApprovalStatus.run(ok ? 'approved' : 'failed', nowIso(), approvalId);
+      tellAllowed(approvalId, body.detail);
+      if (approval.action_type === 'create_batch_tasks') sync.invalidate();
       try {
         const channel = await fetchTextChannel(approval.channel_id, 'assistant');
         const origMsg = approval.discord_message_id
@@ -4875,7 +5746,7 @@ const server = http.createServer(async (req, res) => {
         if (origMsg) {
           await origMsg.edit({ embeds: [embed], components: [] }).catch(() => {});
         } else {
-          await channel.send({ embeds: [embed] }).catch(() => {});
+          await channel.send(tagged(approval.channel_id, { embeds: [embed] })).catch(() => {});
         }
       } catch (err) {
         console.warn('[discord-bridge] Failed to update approval card:', err.message);
@@ -4972,8 +5843,13 @@ const server = http.createServer(async (req, res) => {
       if (status !== 'processed' && status !== 'ignored') {
         return sendJson(res, 400, { ok: false, error: "status must be 'processed' or 'ignored'" });
       }
-      const metadataJson = body.metadata !== undefined ? JSON.stringify(body.metadata) : null;
-      stmtUpsertEmail.run(emailId, status, metadataJson, nowIso());
+      const { entry, ...metadata } = body.metadata && typeof body.metadata === 'object' ? body.metadata : {};
+      const before = stmtGetEmail.get(emailId);
+      // WF3 says what it wrote. Entries from a card or from Toad are told by /discord/resolve instead.
+      const told = Boolean(status === 'processed' && entry && metadata.wrote === true && before?.status !== 'processed' && !emailId.startsWith('manual-')
+        && !db.prepare('SELECT 1 FROM pending_clarifications WHERE email_message_id = ?').get(emailId));
+      stmtUpsertEmail.run(emailId, status, body.metadata !== undefined ? JSON.stringify({ ...metadata, ...(told || parseJsonSafe(before?.metadata_json).told ? { told: true } : {}) }) : null, nowIso());
+      if (told) announceEntry(emailId, entry);
       return sendJson(res, 200, { ok: true, email_id: emailId, status });
     }
 
@@ -5004,9 +5880,17 @@ const server = http.createServer(async (req, res) => {
               ? { name: 'Google Sheet', value: `[Open Budget Sheet](${BUDGET_SHEET_URL})`, inline: false }
               : null,
           ].filter(Boolean);
+      // Already told when it went into the sheet.
+      if (isBudgetRole && body.message_id && parseJsonSafe(stmtGetEmail.get(String(body.message_id))?.metadata_json).told) return sendJson(res, 200, { ok: true, repeated: true });
+      if (isBudgetRole && !isAssistantChannel(targetChannelId)) {
+        logAppMessageOnce({ kind: 'notice', title: 'An email that needs you', via: 'quiet', delivered: true, text: [quoted(body.description || body.summary, 600), body.sender ? `From ${quoted(body.sender)}` : '', quoted(body.notes, 300)].filter(Boolean).join('\n') });
+        inApp = true;
+      }
+      if (role === 'ops') logAppMessageOnce({ kind: 'notice', title: quoted(body.title, 100), text: quoted(body.summary || body.description, 400), via: 'quiet', delivered: true });
       const logged = isAssistantChannel(targetChannelId)
         ? logAppMessageOnce({
             kind: 'notice',
+            channelId: targetChannelId,
             title: body.title || '',
             text: [body.description || body.summary || '', ...autoFields.map((f) => `**${f.name}**\n${f.value}`)]
               .filter(Boolean)
@@ -5014,6 +5898,7 @@ const server = http.createServer(async (req, res) => {
             files: body.files,
           })
         : null;
+      inApp = Boolean(logged);
       const channel = await fetchTextChannel(targetChannelId, botRole);
       const embed = buildEmbed({
         title:
@@ -5029,7 +5914,7 @@ const server = http.createServer(async (req, res) => {
         level: autoLevel,
       });
       const files = buildDiscordFileAttachments(body.files);
-      const sent = await channel.send({ embeds: [embed], ...(files.length > 0 ? { files } : {}) });
+      const sent = await channel.send({ ...tagged(targetChannelId), embeds: [embed], ...(files.length > 0 ? { files } : {}) });
       if (logged) stmtMarkAppMessageDelivered.run(logged.id);
       return sendJson(res, 200, {
         ok: true,
@@ -5118,27 +6003,58 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/discord/uni-task') {
       const body = await readJsonBody(req);
       const targetChannelId = body.channel_id || resolveChannelIdByRole('uni');
-      const channel = await fetchTextChannel(targetChannelId, 'uni');
-      const embed = buildUniTaskEmbed(body);
-      const sent = await channel.send({ embeds: [embed] });
-      const components = buildUniTaskComponents(sent.id, body);
-      await sent.edit({ embeds: [embed], components });
-
+      // Kept first, and once per email: with Discord down the card follows later, and nothing is added to Google twice.
+      const known = stmtGetUniTaskByEmail.get(String(body.email_id || ''));
+      if (known) return sendJson(res, 200, { ok: true, discord_message_id: known.discord_message_id, repeated: true });
+      const id = `uni-${crypto.randomUUID()}`;
       const ts = nowIso();
-      stmtInsertUniTask.run(
-        sent.id,
-        String(body.email_id || ''),
-        String(body.google_task_id || ''),
-        String(body.tasklist_id || '@default'),
-        channel.id,
-        JSON.stringify(body),
-        ts,
-        ts
-      );
-      return sendJson(res, 200, {
-        ok: true,
-        discord_message_id: sent.id,
-      });
+      const googleId = String(body.google_task_id || '');
+      stmtInsertUniTask.run(id, String(body.email_id || ''), googleId, String(body.tasklist_id || '@default'), targetChannelId,
+        JSON.stringify({ ...body, no_card: true, ...(googleId ? {} : { google_missing: true }) }), ts, ts);
+      sync.invalidate();
+      await postUniCard(stmtGetUniTaskById.get(id)).catch((err) => console.warn('[discord-bridge] The uni-task card follows later:', err.message));
+      return sendJson(res, 200, { ok: true, discord_message_id: id });
+    }
+
+    // The to-do list, read once for everyone. `age`: how many seconds old it may be.
+    if (req.method === 'GET' && pathname === '/tasks') {
+      const reading = sync.read(Math.min(Math.max(Number(url.searchParams.get('age')) || 0, 0), 3600) * 1000);
+      const { at, items } = await orLast(reading, url.searchParams.get('wait'), () => sync.last().items && sync.last());
+      return sendJson(res, 200, { ok: true, at, tasks: items });
+    }
+
+    // Ticks one off in Google, or puts it back.
+    if (req.method === 'POST' && pathname === '/tasks/tick') {
+      const body = await readJsonBody(req);
+      const id = String(body.id || '');
+      if (!id || typeof body.done !== 'boolean') return sendJson(res, 400, { ok: false, error: 'id and done are required' });
+      const list = plainText(body.list, 200) || sync.last().items?.find((t) => t.id === id)?.list || '@default';
+      await agentTool(body.done ? 'complete_task' : 'reopen_task', { id, list });
+      sync.told({ id, done: body.done });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Outlook and Google Calendar together.
+    if (req.method === 'POST' && pathname === '/calendar') {
+      const { start, end } = await readJsonBody(req);
+      return sendJson(res, 200, { ok: true, events: await readCalendars({ start, end }) });
+    }
+
+    if (req.method === 'POST' && pathname === '/tasks/changed') {
+      const body = await readJsonBody(req);
+      sync.told({ id: String(body.id || ''), done: typeof body.done === 'boolean' ? body.done : undefined });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // What is tracked now, so a new email can be recognised as a change to one of them.
+    if (req.method === 'GET' && pathname === '/uni/open') {
+      // What was changed in Google Tasks counts, but a slow Google doesn't hold this up for long.
+      await Promise.race([sync.read(60000).then(() => sync.settled()).catch(() => {}), new Promise((r) => setTimeout(r, 12000))]);
+      return sendJson(res, 200, { ok: true, tasks: getAppUni().map((u) => ({ id: u.id, google_id: u.google_id, title: u.title, course: u.course, type: u.type, due: u.due, time: u.time, summary: u.summary.slice(0, 300), from: u.from })) });
+    }
+
+    if (req.method === 'POST' && pathname === '/discord/uni-task-changed') {
+      return sendJson(res, 200, { ok: true, ...(await changeUniTask(await readJsonBody(req))) });
     }
 
     if (req.method === 'POST' && pathname === '/discord/uni-action-done') {
@@ -5154,23 +6070,15 @@ const server = http.createServer(async (req, res) => {
       const action = String(body.action || '');
       const ok = body.ok !== false;
       const detail = String(body.detail || '');
+      // The app reads this, so it can't depend on Discord being up.
+      if (action === 'complete_task' && ok) setUniStatus(row.discord_message_id, 'completed', detail);
+      if (action === 'draft_reply') uniDrafts.set(`${row.discord_message_id}:draft`, { ok });
 
       if (getClientForRole('uni').connected && row.channel_id) {
         try {
           const channel = await fetchTextChannel(row.channel_id, 'uni');
-          const origMsg = await channel.messages.fetch(row.discord_message_id).catch(() => null);
-          if (action === 'complete_task' && ok) {
-            stmtUpdateUniTaskStatus.run('completed', nowIso(), row.discord_message_id);
-            if (origMsg) {
-              const doneEmbed = buildUniTaskEmbed(
-                payload,
-                `✅ Completed: ${payload.title || 'University Task'}`,
-                LEVEL_COLORS.success,
-                [payload.summary || '', detail || 'Marked completed in Google Tasks.'].filter(Boolean).join('\n\n')
-              );
-              await origMsg.edit({ embeds: [doneEmbed], components: [] }).catch(() => {});
-            }
-          } else if (action === 'draft_reply') {
+          const origMsg = uniCardId(row) ? await channel.messages.fetch(uniCardId(row)).catch(() => null) : null;
+          if (action === 'draft_reply') {
             const msgText = ok
               ? detail || '✉️ Draft saved in Gmail Drafts'
               : `⚠️ Draft failed: ${detail || 'Unknown error'}`;
@@ -5196,32 +6104,39 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/discord/assistant-reply') {
       const body = await readJsonBody(req);
-      const botRole = body.channel_role === 'uni' ? 'uni' : 'assistant';
+      const botRole = body.channel_role === 'uni' && !channels.isTopic(body.channel_id) ? 'uni' : 'assistant';
       const targetChannelId = body.channel_id || resolveChannelIdByRole(botRole);
       const replyText = String(body.reply || 'Done.');
       const files = buildDiscordFileAttachments(body.files);
       let logged = null;
+      if (files.some((f) => /study-plan/.test(f.name))) for (const k of uniWork.keys()) if (k.endsWith(':plan')) uniWork.delete(k);
 
       if (botRole === 'assistant') {
         // Saved before Discord is contacted, so the app gets the reply even when Discord is down.
         if (isAssistantChannel(targetChannelId)) {
-          logged = logAppMessageOnce({ text: replyText, files: body.files });
+          logged = logAppMessageOnce({ channelId: targetChannelId, text: replyText, files: body.files });
+          inApp = true;
         }
         if (!logged || logged.fresh) {
           // The [Attachments: ...] tag also tells WF11 that file text may be in history.
           const sources = files.map((f) => f.name);
           if (body.from_files) sources.push('email, calendar or file text');
           const fileNote = sources.length > 0 ? `\n[Attachments: ${sources.join(', ')}]` : '';
-          stmtInsertAssistantMsg.run(String(targetChannelId), 'assistant', replyText + fileNote, nowIso());
-          stmtPruneAssistantMemory.run(String(targetChannelId), String(targetChannelId));
+          remember(targetChannelId, 'assistant', replyText + fileNote);
         }
+      }
+      // Study material is in the app too, wherever it was asked for.
+      if (!isAssistantChannel(targetChannelId)) {
+        takeUniWork(String(body.reply_to_message_id || ''));
+        logAppMessageOnce({ kind: 'notice', title: 'University', text: replyText, files: body.files });
+        inApp = true;
       }
       const channel = await fetchTextChannel(targetChannelId, botRole);
 
       const replyToId = await discordMessageId(String(body.reply_to_message_id || ''));
       if (replyToId) await swapPendingReaction(channel.id, replyToId, '✨', botRole);
 
-      const chunks = chunkText(replyText, 1900);
+      const chunks = chunkText(`${channels.tag(targetChannelId)}${replyText}`, 1900);
       let refMsg = null;
       if (replyToId) {
         refMsg = await channel.messages.fetch(replyToId).catch(() => null);
@@ -5282,8 +6197,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: 'discord_message_id is required' });
       }
       const status = body.status || 'resolved';
-      if (status !== 'resolved' && status !== 'ignored') {
-        return sendJson(res, 400, { ok: false, error: "status must be 'resolved' or 'ignored'" });
+      if (!['resolved', 'ignored', 'failed'].includes(status)) {
+        return sendJson(res, 400, { ok: false, error: "status must be 'resolved', 'ignored' or 'failed'" });
       }
       const pending = stmtGetPendingById.get(String(body.discord_message_id));
       if (!pending) {
@@ -5291,6 +6206,13 @@ const server = http.createServer(async (req, res) => {
       }
 
       const ts = nowIso();
+      if (status === 'failed') { // WF3 looked at the row and did not touch it
+        budgetErrors.set(pending.discord_message_id, plainText(body.error, 200) || 'the sheet refused it');
+        if (isAppEntry(pending.discord_message_id)) stmtResolvePending.run('failed', ts, pending.discord_message_id);
+        else reopenPending(pending.discord_message_id, { unsure: true, why: NOT_CONFIRMED });
+        budgetRev += 1;
+        return sendJson(res, 200, { ok: true, discord_message_id: pending.discord_message_id, status });
+      }
       stmtResolvePending.run(status, ts, pending.discord_message_id);
       uiDrafts.delete(pending.discord_message_id);
       const emailStatus = status === 'ignored' ? 'ignored' : 'processed';
@@ -5301,18 +6223,22 @@ const server = http.createServer(async (req, res) => {
       const emoji = status === 'ignored' ? '🗑️' : '✅';
       await swapPendingReaction(targetChannelId, targetReplyId, emoji);
 
+      invalidateBudgetCache();
       if (discordConnected && targetChannelId) {
         try {
           const channel = await fetchTextChannel(targetChannelId);
           const fin = body.finalized_json && typeof body.finalized_json === 'object' ? body.finalized_json : null;
-          invalidateBudgetCache();
-          const freshSummary = status === 'resolved' ? await fetchBudgetSummary(true) : null;
+          const freshSummary = status === 'resolved' ? await budgetOrNull() : null;
           const confirmEmbed = buildResolvedEmbed(status, body.summary, fin, freshSummary);
 
           // Always clear buttons on the original interactive clarification card & show final status
-          const origMsg = await channel.messages.fetch(pending.discord_message_id).catch(() => null);
-          if (origMsg) {
-            await origMsg.edit({ embeds: [confirmEmbed], components: [] }).catch(() => {});
+          // An entry made in Toad has no card yet. One that is part of a change you approved is in the message about that change.
+          const id = pending.discord_message_id;
+          if (isAppEntry(id)) {
+            if (status === 'resolved' && !id.startsWith('toad-apr-')) await channel.send({ content: 'Added in Toad', embeds: [confirmEmbed] }).catch(() => {});
+          } else {
+            const origMsg = await channel.messages.fetch(id).catch(() => null);
+            if (origMsg) await origMsg.edit({ embeds: [confirmEmbed], components: [] }).catch(() => {});
           }
 
           // If user replied via text message, also reply directly to their text message
@@ -5340,11 +6266,46 @@ const server = http.createServer(async (req, res) => {
     if (code >= 500) {
       console.error('[discord-bridge] HTTP handler error:', err);
     }
-    return sendJson(res, code, { ok: false, error: err.message || 'Internal server error' });
+    return sendJson(res, code, { ok: false, error: err.message || 'Internal server error', ...(inApp ? { logged: true } : {}) });
   }
 });
 
+// Tells the owner when something stops working: in the app, which also sends a notification, and in #homelab-ops.
+const answers = (url) => fetch(url, { signal: AbortSignal.timeout(8000) }).then((r) => { r.body?.cancel(); return r.ok; }, () => false);
+const watch = createWatch({
+  db,
+  openRuns: () => new DatabaseSync(N8N_DB_PATH, { readOnly: true }),
+  online: () => fetch('https://www.google.com/generate_204', { signal: AbortSignal.timeout(8000) }).then((r) => r.ok, () => false),
+  alive: (part) => answers({ n8n: `${new URL(N8N_ASSISTANT_WEBHOOK_URL).origin}/healthz/readiness`, agent: `${AGENT_URL}/healthz`, voice: `${VOICE_URL}/healthz`, app: `${TOAD_APP_URL}/` }[part]),
+  listTasks: () => sync.read(60000),
+  aiFailing: () => fetch(`${AGENT_URL}/healthz`, { signal: AbortSignal.timeout(8000) }).then((r) => r.json()).then((d) => d.ai_failing === true, () => false),
+  discordUp: () => !(DISCORD_ASSISTANT_BOT_TOKEN || DISCORD_BOT_TOKEN) || getClientForRole('ops').connected,
+  lastBackup: () => {
+    try {
+      return Math.max(0, ...fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.enc')).map((f) => fs.statSync(path.join(BACKUP_DIR, f)).mtimeMs));
+    } catch {
+      return 0;
+    }
+  },
+  quiet: () => isInQuietHoursPkt(getSettingValue('quiet_hours', '23:00-07:00')),
+  async announce(title, text) {
+    logAppMessageOnce({ kind: 'notice', title, text, via: 'discord', delivered: true });
+    if (!getClientForRole('ops').connected) return;
+    const channel = await fetchTextChannel(resolveChannelIdByRole('ops'), 'ops');
+    await channel.send({ content: `**${title}**\n${text}`.slice(0, 1900), allowedMentions: { parse: [] } });
+  },
+});
+setInterval(reopenStuckPending, 60 * 1000).unref();
+if (process.env.SYNC !== '0') setInterval(() => sync.read(0).catch((err) => console.warn('[sync] Google Tasks not read:', err.message)), 5 * 60 * 1000).unref();
+if (process.env.WATCH !== '0') setInterval(watch.tick, 5 * 60 * 1000).unref();
+
 seedAppMessages();
+// A restart in the middle of a budget change: say so, because it may be half done.
+if (db.prepare("UPDATE pending_approvals SET status = 'failed' WHERE action_type = 'budget_change' AND status = 'executing'").run().changes > 0) {
+  logAppMessage({ role: 'assistant', text: 'I was restarted while changing your budget, so it may be only partly done. Please check the sheet, or ask me what is in it.' });
+}
+// The same for something that was being done without asking. If n8n still says how it went, that is told too.
+for (const a of db.prepare("SELECT id FROM pending_approvals WHERE status = 'executing'").all()) tellAllowed(a.id);
 server.listen(BRIDGE_PORT, BRIDGE_HOST, () => {
   console.log(`[discord-bridge] Listening on http://${BRIDGE_HOST}:${BRIDGE_PORT}`);
   startDiscord();

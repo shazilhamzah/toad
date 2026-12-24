@@ -31,7 +31,10 @@ const DEFAULTS = {
   mutedIdleMs: 15 * 60 * 1000,
   goodbyeMs: 45 * 1000,
   drainMs: 6000,
+  afterMs: 70 * 1000, // how long the last answer may take once they have hung up
 };
+
+const FAREWELL = /^\W*(?:(?:ok(?:ay)?|alright|all right|right|well|great|good|cool|nice|perfect|thanks?|thank you|cheers|so much|bye|goodbye|see you|later|talk (?:to you )?(?:soon|later)|that['’]?s (?:all|it)|no|nothing|toad)\W*)+$/i;
 
 const PHRASES = {
   hello: ['Hey, I’m here. What’s up?', 'Hi. What can I do for you?', 'Hey. Go ahead.'],
@@ -49,6 +52,7 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
   let state = 'listen'; // listen | think | speak
   let muted = false;
   let ended = false;
+  let after = false; // hung up, but the last thing they said is still being answered, in writing
 
   function setState(next) {
     if (state === next || ended) return;
@@ -64,6 +68,8 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
   let onset = 0;
   let waiting = Promise.resolve();
   let lastHeard = now();
+  let hearing = 0; // stretches of speech being written down
+  let listened = Promise.resolve(); // everything heard so far has become a turn
 
   const join = (frames) => {
     const out = new Float32Array(frames.length * FRAME);
@@ -73,7 +79,7 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
   // One at a time and in order, so words can't arrive shuffled.
   const transcribe = (frames) => {
     const audio = join(frames);
-    const job = waiting.then(() => (ended ? '' : engine.transcribe(audio)));
+    const job = waiting.then(() => (ended && !after ? '' : engine.transcribe(audio)));
     waiting = job.catch(() => {});
     return job.catch((err) => {
       log.warn(`[toad-voice] could not write down speech: ${err.message}`);
@@ -152,12 +158,16 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
     const during = s.during || reply; // the reply it started during, if any
     const peek = s.peek || { text: null, done: Promise.all([...s.before, s.frames.length ? transcribe(s.frames) : '']).then((parts) => { peek.text = parts.join(' ').trim(); }) };
     emit({ t: 'hearing', on: false });
-    peek.done.then(() => {
-      if (ended) return;
+    const heard = peek.done.then(() => {
+      if (ended && !after) return;
       const nothing = !words(peek.text).length || ms(s.voiced * FRAME) < o.shortestMs;
       const kind = nothing ? 'nod' : during ? judge(peek.text, during.recent()) : 'talk';
       const quietAgain = () => { if (s.ducked && reply === during) emit({ t: 'duck', on: false }); };
       if (kind === 'echo') return quietAgain();
+      if (ended) {
+        if (kind === 'talk' && !FAREWELL.test(peek.text)) turn(peek.text);
+        return;
+      }
       if (during && !during.over) {
         // "Yes" on top of the end of a question is an answer. Anywhere else it's just listening.
         const asking = during.closed && /\?$/.test(during.said.at(-1)?.text || '') && during.total() - during.played < 1500;
@@ -168,6 +178,8 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
       if (nothing) return;
       turn(peek.text);
     });
+    hearing += 1;
+    listened = Promise.all([listened, heard.catch(() => {}).then(() => { hearing -= 1; })]);
   }
 
   // Enough speech during a reply to judge it before the caller even finishes.
@@ -197,6 +209,9 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
       over: false, // nothing more will be played
       closed: false, // nothing more will be added
       audible: false,
+      quiet: false, // the call is over: written down, not spoken
+      words: [], // everything it says, spoken or not
+      jobs: [], // tasks it is starting
       played: 0,
       said,
       timer: null,
@@ -228,6 +243,7 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
   // Speech is made and sent in order. Anything belonging to a reply that is over is dropped.
   function say(r, text, { note = false, keep = false } = {}) {
     if (!text) return speaking;
+    if (!note) r.words.push(text);
     speaking = speaking.then(async () => {
       if (r.over || ended) return;
       const pcm = await engine.speak(text, { voice, keep }).catch((err) => {
@@ -302,9 +318,16 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
     turns.push({ role: 'user', text });
     emit({ t: 'you', text });
     pending.push(text);
-    if (reply && !reply.over) interrupt(reply);
+    // After hanging up nothing is cut off: an answer still being written is finished first.
+    if (reply && !reply.over && !ended) interrupt(reply);
     const r = createReply();
+    r.quiet = ended;
     reply = r;
+    if (ended) {
+      heardNote = 'They have hung up. They will read your answer in the chat.';
+      thinking = thinking.then(() => answer(r));
+      return;
+    }
     setState('think');
     r.filler = setTimeout(() => {
       // Not every time: it gets annoying quickly.
@@ -316,17 +339,21 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
   }
 
   async function answer(r) {
-    if (r.over || ended) return;
+    if (r.over || (ended && !r.quiet)) return;
     const text = pending.join(' ');
     pending = [];
+    if (!text) { // the answer before this one covered it
+      r.over = true;
+      return;
+    }
     const note = [heardNote, openedFile && `They just opened the file ${openedFile} in the app.`].filter(Boolean).join(' ');
     heardNote = openedFile = '';
     const splitter = createSplitter();
     const act = (part) => {
-      if (r.over || ended) return;
+      if (r.over || (ended && !r.quiet)) return;
       if (typeof part === 'string') return say(r, part);
       if (part.kind === 'end') r.last = 'said goodbye';
-      if (part.kind === 'task' && part.value) brain.startTask(part.value).then(() => emit({ t: 'task', goal: part.value }), () => say(r, 'Hm, I couldn’t start that task.'));
+      if (part.kind === 'task' && part.value) r.jobs.push(brain.startTask(part.value).then(() => emit({ t: 'task', goal: part.value }), () => say(r, 'Hm, I couldn’t start that task.')));
     };
     try {
       let got = false;
@@ -341,10 +368,18 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
       splitter.end().forEach(act);
       if (!got) throw new Error('no words came back');
     } catch (err) {
-      if (r.over || ended) return;
+      if (r.over || (ended && !r.quiet)) return;
       log.warn(`[toad-voice] no answer: ${err.message}`);
+      if (r.quiet && !r.words.length) r.words.push(err.code === 'QUOTA' ? pick('limit') : 'I couldn’t answer that before the call ended. Ask me again here.');
       if (!r.said.some((x) => !x.note)) say(r, pick(err.code === 'QUOTA' ? 'limit' : 'sorry'), { note: true, keep: true });
     }
+    if (r.quiet) {
+      await Promise.all(r.jobs);
+      r.over = true;
+      if (r.words.length) turns.push({ role: 'assistant', text: r.words.join(' ') });
+      return;
+    }
+    r.written = true;
     closeReply(r);
   }
 
@@ -365,17 +400,37 @@ function createCall({ id, engine, brain, emit, sendAudio, onEnd, voice = 0, opti
   function end(reason) {
     if (ended) return;
     emit({ t: 'end', reason });
+    // Hanging up ends the talking, not the work. What they just said is still written down and answered in the chat,
+    // and a task it asks for still starts. Not when the service itself is stopping.
+    after = !/restarting|speech is not working/.test(reason);
     ended = true;
     clearInterval(watch);
-    if (reply) {
-      clearTimeout(reply.timer);
-      clearTimeout(reply.filler);
-      const heard = reply.over ? '' : reply.heard();
-      reply.over = true;
-      if (heard) turns.push({ role: 'assistant', text: heard });
+    const r = reply && !reply.over ? reply : null;
+    if (r) {
+      clearTimeout(r.timer);
+      clearTimeout(r.filler);
+      if (after && turns.at(-1)?.role === 'user' && !r.written && !r.last) r.quiet = true;
+      else {
+        // The whole answer, also the part that wasn't said yet: they can read it now.
+        r.over = true;
+        const text = after ? r.words.join(' ') : r.heard();
+        if (text) turns.push({ role: 'assistant', text });
+      }
     }
-    brain.close();
-    onEnd?.({ id, reason, startedAt, seconds: Math.round((now() - startedAt) / 1000), turns });
+    const open = after && (Boolean(r?.quiet) || Boolean(speech) || hearing > 0);
+    if (after && speech) finishSpeech();
+    const until = turns.length; // what is known now is saved now
+    let timer = null;
+    const done = open
+      ? Promise.race([listened.then(() => thinking).catch(() => {}), new Promise((resolve) => { timer = setTimeout(resolve, o.afterMs); })]).then(() => {
+        clearTimeout(timer);
+        after = false;
+        brain.close();
+        return turns.slice(until);
+      })
+      : null;
+    if (!open) brain.close();
+    onEnd?.({ id, reason, startedAt, seconds: Math.round((now() - startedAt) / 1000), turns: turns.slice(), after: done });
   }
 
   return {

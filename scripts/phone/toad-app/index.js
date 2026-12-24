@@ -11,6 +11,7 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 const { pipeline } = require('node:stream');
 const { createPush, createNotifier } = require('./push.js');
+const { memoryUse } = require('./memory.js');
 
 const scrypt = promisify(crypto.scrypt);
 const DAY = 24 * 60 * 60 * 1000;
@@ -20,11 +21,13 @@ const MAX_TRIES = 5;
 const UPLOAD_BYTES = 15 * 1024 * 1024;
 const UPLOAD_KEEP_MS = 60 * 60 * 1000;
 const TEXT_CAP = 200 * 1024;
-const TODOS_MS = 2 * 60 * 1000;
+const TODOS_MS = 60 * 1000;
+const TODOS_AWAY_MS = 10 * 60 * 1000; // how often the list is read for notifications while the app is closed
 const NEWS_MS = 10 * 1000;
 const ACTIVE_MS = 9 * 1000; // an open app asks for news at least every 6 s
 const AWAKE_MS = 10 * 60 * 1000;
 const FILE_DIRS = ['research', 'uni', 'uploads', 'inbox'];
+const MAX_CHANNELS = 20; // the bridge's limit, for saying which of its two reasons it was
 const NOTE_BYTES = 16000 * 2 * 302; // five minutes of 16-bit sound at 16 kHz
 const STATIC = {
   'index.html': 'text/html; charset=utf-8',
@@ -238,25 +241,30 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
     push,
     now,
     log,
+    report: (state) => bridge('/watch/report', { method: 'POST', body: { push: state }, timeout: 4000 }),
     active: (session) => seenWithin(session, ACTIVE_MS) || !auth.alive(session),
     awake: () => [...lastSeen.keys()].some((s) => seenWithin(s, AWAKE_MS)),
     async load() {
       const [b, a] = await Promise.all([bridge('/app/state', { timeout: 4000 }).catch(() => null), agent('/tasks?full=1', { timeout: 4000 }).catch(() => null)]);
-      return { bridge: b, agent: a };
+      refreshTodos(TODOS_AWAY_MS);
+      return { bridge: b, agent: a, todos: todos.loaded ? todos.items : null };
     },
   });
 
   /* State */
   const known = { bridge: null, agent: null, suggestions: [], files: [] };
-  const todos = { at: 0, busy: false, items: [], ticked: new Map(), error: '' };
-  function refreshTodos() {
-    if (todos.busy || now() - todos.at < TODOS_MS) return;
+  const todos = { at: 0, busy: false, loaded: false, items: [], ticked: new Map(), error: '' };
+  function refreshTodos(every = TODOS_MS) {
+    if (todos.busy || now() - todos.at < every) return;
     todos.busy = true;
-    n8n('/webhook/agent-tools', { method: 'POST', body: { tool: 'list_tasks', args: {} }, timeout: 30000 })
-      .then(({ data }) => {
+    const rev = known.bridge?.tasks_rev;
+    bridge('/tasks?age=30', { timeout: 50000 })
+      .then(({ tasks: data }) => {
         if (!Array.isArray(data)) throw new Error('no list');
-        todos.items = data.slice(0, 100).map((t) => ({ id: String(t.id || ''), title: String(t.title || ''), due: String(t.due || ''), notes: String(t.notes || '') }));
+        todos.rev = rev;
+        todos.items = data.slice(0, 200).map((t) => ({ id: String(t.id || ''), title: String(t.title || ''), due: String(t.due || ''), notes: String(t.notes || ''), list: String(t.list || ''), ...(t.list_name ? { list_name: String(t.list_name) } : {}) }));
         todos.error = '';
+        todos.loaded = true;
       })
       .catch(() => { todos.error = "Couldn't load your Google Tasks."; })
       .finally(() => Object.assign(todos, { busy: false, at: now() }));
@@ -294,6 +302,8 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
     ]);
     // When a part is down, keep showing its last answer; `health` tells the app it's stale.
     if (b) known.bridge = b;
+    // Something was ticked, added or changed elsewhere: read the list now instead of within a minute.
+    if (b && todos.loaded && b.tasks_rev !== todos.rev) refreshTodos(3000);
     if (a) known.agent = a;
     if (s) known.suggestions = s.suggestions;
     if (f) known.files = f.files;
@@ -302,10 +312,18 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
     return {
       ok: true,
       busy: Boolean(b && b.busy),
+      busy_main: Boolean(b && b.busy_main),
       messages: from.messages || [],
+      channels: (from.channels || []).map((c) => ({ ...c, busy: Boolean(b && c.busy) })),
+      channel_ideas: from.channel_ideas || [],
       tasks: known.agent?.tasks || [],
       suggestions: known.suggestions || [],
       approvals: from.approvals || [],
+      permissions: from.permissions || [],
+      uni: from.uni || [],
+      exams: from.exams || null,
+      budget_waiting: from.budget_waiting || 0,
+      budget_rev: from.budget_rev || 0,
       memory: from.memory || { profile: {}, rules: [], reminders: [], skills: [], settings: {}, model: null, models: [] },
       files,
       todos: todos.items,
@@ -427,6 +445,38 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
     if (s.length > max) throw fail(400, `Keep it under ${max} characters.`);
     return s;
   };
+  const line = (value, max, empty) => text(typeof value === 'string' ? value.replace(/[\s\p{Cc}]+/gu, ' ') : value, max, empty);
+  // Which chat something belongs to: '' is the main one, '3' is channel 3.
+  function chatKey(value) {
+    if (value === undefined || value === null || value === '') return '';
+    if (!/^[1-9]\d{0,11}$/.test(value)) throw fail(400, 'Choose a channel.');
+    return String(value);
+  }
+  function cleanChannel(body, isNew) {
+    const out = {};
+    if (isNew || body.name !== undefined) out.name = line(body.name, 40, 'Give the channel a name.');
+    if (isNew || body.about !== undefined) out.about = typeof body.about === 'string' && body.about.trim() ? text(body.about, 300, '') : '';
+    if (!isNew && typeof body.archived === 'boolean') out.archived = body.archived;
+    if (!Object.keys(out).length) throw fail(400, 'There was nothing to save.');
+    return out;
+  }
+  const refusedChannel = (opens) => (opens && known.bridge?.channels?.length >= MAX_CHANNELS
+    ? `You have ${MAX_CHANNELS} channels. Archive one first.`
+    : 'There is already a channel with that name. It may be archived.');
+  // `when` is Pakistan time, which has no daylight saving. The bridge reads it the same way.
+  function cleanReminder(body) {
+    const title = line(body.title, 140, 'Say what the reminder is for.');
+    const [, date, time] = String(body.when ?? '').match(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d)$/) || [];
+    const local = date ? Date.parse(`${date}T${time}:00Z`) : NaN;
+    // Comparing it with itself catches 30 February, which would otherwise quietly become 2 March.
+    if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 16) !== `${date}T${time}`) throw fail(400, 'Choose a real date and time.');
+    if (local - 5 * 3600 * 1000 <= now()) throw fail(400, 'That time has already passed. Choose a later one.');
+    const recurrence = body.recurrence ?? 'once';
+    if (!['once', 'daily', 'weekdays', 'weekly', 'monthly'].includes(recurrence)) throw fail(400, 'Choose how often it repeats.');
+    const skill = body.skill_name ?? '';
+    if (skill !== '' && !(typeof skill === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/.test(skill))) throw fail(400, 'Choose a skill from the list.');
+    return { title, when: `${date} ${time}`, recurrence, skill_name: skill };
+  }
   function takeUploads(ids, session) {
     if (ids === undefined) return [];
     if (!Array.isArray(ids) || ids.length > 3) throw fail(400, 'You can attach up to 3 files.');
@@ -442,11 +492,12 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       out.add_rules = body.add_rules.slice(0, 20).map((r) => ({ kind: r?.kind === 'fact' ? 'fact' : 'rule', content: text(r?.content, 800, 'Write something to save.') }));
     }
     if (Array.isArray(body.delete_rule_ids)) out.delete_rule_ids = body.delete_rule_ids.filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, 100);
-    const { model_profile: model, quiet_hours: quiet, paused } = body.set_settings || {};
+    const { model_profile: model, quiet_hours: quiet, paused, save_memory: saveMemory } = body.set_settings || {};
     const settings = {};
     if (typeof model === 'string' && /^[a-z-]{1,40}$/.test(model)) settings.model_profile = model;
     if (typeof quiet === 'string' && /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/.test(quiet)) settings.quiet_hours = quiet;
     if (typeof paused === 'boolean') settings.paused = paused;
+    if (typeof saveMemory === 'boolean') settings.save_memory = saveMemory;
     if (Object.keys(settings).length) out.set_settings = settings;
     if (!Object.keys(out).length) throw fail(400, 'There was nothing to save.');
     return out;
@@ -482,6 +533,17 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       const { kind, markdown } = await agent(`/files/preview?path=${encodeURIComponent(`${query.get('dir')}/${query.get('name')}`)}`, { timeout: 8000, messages: { 404: "This file can't be shown here. Download it instead." } });
       return sendJson(res, 200, { ok: true, kind, text: markdown, md: true });
     }
+    if (read && pathname === '/api/budget') {
+      const month = String(query.get('month') || '').slice(0, 20);
+      const { options, today, pending, budget } = await bridge(`/app/budget?month=${encodeURIComponent(month)}`, { timeout: 20000, messages: { 400: 'Choose a month.' } });
+      return sendJson(res, 200, { ok: true, options, today, pending, budget });
+    }
+    // The phone's own numbers. What uses its memory is read here; the rest comes from the monitor workflow.
+    if (read && pathname === '/api/status') {
+      const [monitor, memory] = await Promise.all([n8n('/webhook/homelab-status', { timeout: 25000, partial: true }).catch(() => null), memoryUse()]);
+      const issues = Array.isArray(monitor?.issues) ? monitor.issues.map((i) => ({ severity: String(i.severity || ''), message: String(i.message || '') })) : [];
+      return sendJson(res, 200, { ok: true, metrics: monitor?.metrics || null, issues, memory, checked_at: monitor?.checked_at || '' });
+    }
     if (read && pathname === '/api/page') return sendPage(res, query);
     if (read && pathname === '/api/file') return sendFile(res, query);
     if (read) throw fail(404, 'Not found.');
@@ -514,6 +576,12 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       return sendJson(res, 200, { ok: true, id, name: filename });
     }
 
+    // The app tells us when it goes out of sight, so a notification isn't held back for the next few seconds.
+    // The body isn't read: iOS often cuts the request off as the app closes, and it says nothing anyway.
+    if (pathname === '/api/away') {
+      if (seenWithin(session.key, ACTIVE_MS)) lastSeen.set(session.key, now() - ACTIVE_MS);
+      return sendJson(res, 200, { ok: true });
+    }
     const body = await readBody(req);
     if (pathname === '/api/logout') {
       auth.logout(session.key);
@@ -521,16 +589,11 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       setCookie(req, res, '');
       return sendJson(res, 200, { ok: true });
     }
-    // The app tells us when it goes out of sight, so a notification isn't held back for the next few seconds.
-    if (pathname === '/api/away') {
-      if (seenWithin(session.key, ACTIVE_MS)) lastSeen.set(session.key, now() - ACTIVE_MS);
-      return sendJson(res, 200, { ok: true });
-    }
-    // The app is open and in use, so the voice service may load what a call needs. It's only a head start: failing is fine.
+    // A call or voice message is about to start, so the voice service may load what it needs. It's only a head start: failing is fine.
     if (pathname === '/api/ready') {
       if (now() - readyAt > 60000) {
         readyAt = now();
-        fetch(`http://127.0.0.1:${config.voicePort}/warm`, { method: 'POST', headers: { 'X-Bridge-Secret': config.secret }, signal: AbortSignal.timeout(3000) }).then((r) => r.arrayBuffer()).catch(() => {});
+        fetch(`http://127.0.0.1:${config.voicePort}/warm${body.for === 'note' ? '?for=note' : ''}`, { method: 'POST', headers: { 'X-Bridge-Secret': config.secret }, signal: AbortSignal.timeout(3000) }).then((r) => r.arrayBuffer()).catch(() => {});
       }
       return sendJson(res, 200, { ok: true });
     }
@@ -554,14 +617,38 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/chat') {
+      const ch = chatKey(body.ch);
       const attachments = takeUploads(body.files, session.key);
       const message = attachments.length && !String(body.text || '').trim() ? '' : text(body.text, 8000, 'Write a message first.');
-      const { id } = await bridge('/app/chat', { method: 'POST', body: { text: message, attachments }, timeout: 20000 });
+      const { id } = await bridge('/app/chat', { method: 'POST', body: { text: message, attachments, ...(ch ? { ch } : {}) }, timeout: 20000, messages: ch ? { 404: "That channel isn't there any more." } : {} });
       for (const fileId of body.files || []) uploads.delete(fileId);
       return sendJson(res, 200, { ok: true, id });
     }
+    if (pathname === '/api/channels') {
+      const { id } = await bridge('/app/channels', { method: 'POST', body: cleanChannel(body, true), messages: { 400: 'Give the channel a name of up to 40 characters.', 409: refusedChannel(true) } });
+      return sendJson(res, 200, { ok: true, id: String(id) });
+    }
+    if (pathname === '/api/channels/dismiss') {
+      await bridge('/app/channels/dismiss', { method: 'POST', body: { name: line(body.name, 200, 'Choose an idea.') }, messages: { 404: "That idea isn't there any more." } });
+      return sendJson(res, 200, { ok: true });
+    }
+    const channel = pathname.match(/^\/api\/channels\/(\d{1,12})$/);
+    if (channel) {
+      await bridge(`/app/channels/${channel[1]}`, { method: 'POST', body: cleanChannel(body, false), messages: { 400: 'Give the channel a name of up to 40 characters.', 404: "That channel isn't there any more.", 409: refusedChannel(body.archived === false) } });
+      return sendJson(res, 200, { ok: true });
+    }
+    // What Toad may do without asking. The bridge decides which kinds can be allowed at all.
+    if (pathname === '/api/permissions') {
+      if (typeof body.action_type !== 'string' || !/^[a-z_]{1,40}$/.test(body.action_type)) throw fail(400, 'Choose what to allow.');
+      if (typeof body.on !== 'boolean') throw fail(400, 'Choose on or off.');
+      await bridge('/app/permissions', { method: 'POST', body: { action_type: body.action_type, on: body.on }, messages: { 400: 'Toad always asks before doing that.' } });
+      return sendJson(res, 200, { ok: true });
+    }
     if (pathname === '/api/tasks') {
-      const { id, ahead } = await agent('/tasks', { method: 'POST', body: { goal: text(body.goal, 2000, 'Say what Toad should do.') } });
+      const ch = chatKey(body.ch);
+      const goal = text(body.goal, 2000, 'Say what Toad should do.');
+      // `request` is what the task's later steps are checked against. `outside`: these aren't the user's own words, so nothing is done without asking.
+      const { id, ahead } = await agent('/tasks', { method: 'POST', body: { goal, request: goal, outside: body.outside === true, channel_id: ch && `toad:${ch}` } });
       return sendJson(res, 200, { ok: true, id, ahead });
     }
     const task = pathname.match(/^\/api\/tasks\/(\d{1,12})\/(stop|resume|answer|steer)$/);
@@ -584,13 +671,9 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
     const todo = pathname.match(/^\/api\/todos\/([\w-]{1,200})\/(done|undo)$/);
     if (todo) {
       const [, id, action] = todo;
-      const { ok, error } = await n8n('/webhook/agent-tools', { method: 'POST', body: { tool: action === 'done' ? 'complete_task' : 'reopen_task', args: { id } }, timeout: 30000 });
-      if (!ok) {
-        log.warn(`[toad-app] ${error}`);
-        throw fail(502, "Google Tasks didn't take that. Try again.");
-      }
-      // Shown right away, before Google's list is read again.
       const item = todos.items.find((t) => t.id === id) || todos.ticked.get(id);
+      await bridge('/tasks/tick', { method: 'POST', body: { id, done: action === 'done', list: item?.list || '' }, timeout: 50000, messages: { 502: "Google Tasks didn't take that. Try again." } });
+      // Shown right away, before Google's list is read again.
       if (item) todos.ticked.set(id, item);
       todos.items = [...todos.items.filter((t) => t.id !== id), ...(action === 'undo' && item ? [item] : [])];
       todos.at = 0;
@@ -607,29 +690,72 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       });
       return sendJson(res, 200, { ok: true, status });
     }
+    // Money: the bridge checks every field again and writes through the same workflow as the Discord form.
+    if (pathname === '/api/budget/entry') {
+      const { pending_id: pendingId, key, entry } = body;
+      if (pendingId !== undefined && !/^[\w-]{1,80}$/.test(pendingId)) throw fail(400, 'Choose an entry.');
+      if (!entry || typeof entry !== 'object') throw fail(400, 'Fill in the entry first.');
+      const { saved, error } = await bridge('/app/budget/entry', {
+        method: 'POST',
+        body: { ...(pendingId ? { pending_id: pendingId } : { key: String(key || '') }), entry },
+        timeout: 40000,
+        messages: { 400: 'Something is missing or wrong. Check the amount, the date and your choices.', 404: "That entry isn't there any more.", 409: 'That entry was already handled.', 502: "The budget sheet can't be reached, so nothing was saved. Try again in a moment." },
+      });
+      if (!saved && error) throw fail(502, "That wasn't confirmed. Check your sheet before you try again: it may already be there.");
+      return sendJson(res, 200, { ok: true, saved: Boolean(saved) });
+    }
+    const skipped = pathname.match(/^\/api\/budget\/([\w-]{1,80})\/skip$/);
+    if (skipped) {
+      await bridge(`/app/budget/${skipped[1]}/skip`, { method: 'POST', body: {}, messages: { 404: "That entry isn't there any more.", 409: 'That entry was already handled.' } });
+      return sendJson(res, 200, { ok: true });
+    }
+    const uni = pathname.match(/^\/api\/uni\/([\w-]{1,80})\/(done|dismiss|draft|kickstart|notes|subtasks)$/);
+    if (uni) {
+      const { done } = await bridge(`/app/uni/${uni[1]}/${uni[2]}`, {
+        method: 'POST',
+        body: uni[2] === 'draft' ? { subject: text(body.subject, 150, 'Write a subject.'), text: text(body.text, 5000, 'Write the message first.') } : {},
+        timeout: 50000,
+        messages: { 502: uni[2] === 'done' ? "Google Tasks couldn't be updated, so it isn't marked as done. Try again in a minute." : uni[2] === 'draft' ? "Gmail didn't save the draft. Try again in a minute." : "Toad's workflows aren't running right now. Try again in a minute.", 404: "That task isn't there any more.", 409: ['done', 'dismiss', 'draft'].includes(uni[2]) ? 'That task was already handled.' : 'Toad is already working on that, or the task is closed.' },
+      });
+      if (uni[2] === 'done' || uni[2] === 'dismiss') todos.at = 0; // it leaves the Google list as well
+      return sendJson(res, 200, { ok: true, done: Boolean(done) });
+    }
+    const exams = pathname.match(/^\/api\/exams\/([\w-]{1,64})\/(add|plan)$/);
+    if (exams) {
+      await bridge(`/app/exams/${exams[1]}/${exams[2]}`, { method: 'POST', body: {}, timeout: 35000, messages: { 404: "That datesheet isn't there any more.", 409: exams[2] === 'add' ? 'Those exams were already added, or are waiting for your OK in the chat.' : 'Toad is already working on that.' } });
+      return sendJson(res, 200, { ok: true });
+    }
     if (pathname === '/api/memory') {
       await bridge('/assistant/memory', { method: 'POST', body: cleanMemory(body) });
       return sendJson(res, 200, { ok: true });
+    }
+    if (pathname === '/api/reminders') {
+      const { id } = await bridge('/assistant/reminders', { method: 'POST', body: cleanReminder(body), messages: { 400: 'Choose a real date and time.' } });
+      return sendJson(res, 200, { ok: true, id });
     }
     const reminder = pathname.match(/^\/api\/reminders\/(\d{1,12})\/cancel$/);
     if (reminder) {
       await bridge(`/app/reminders/${reminder[1]}/cancel`, { method: 'POST', body: {}, messages: { 404: "That reminder isn't there any more." } });
       return sendJson(res, 200, { ok: true });
     }
-    const suggestion = pathname.match(/^\/api\/suggestions\/(\d{1,12})\/(start|later|dismiss)$/);
+    const suggestion = pathname.match(/^\/api\/suggestions\/(\d{1,12})\/(start|later|dismiss|reopen)$/);
     if (suggestion) {
       const { task_id: id } = await agent(`/suggestions/${suggestion[1]}/${suggestion[2]}`, {
         method: 'POST',
         body: {},
-        messages: { 404: "That suggestion isn't there any more.", 409: 'That was already decided, or too many tasks are open.' },
+        messages: { 404: "That suggestion isn't there any more.", 409: suggestion[2] === 'reopen' ? 'That suggestion is already back on your list.' : 'That was already decided, or too many tasks are open.' },
       });
       return sendJson(res, 200, { ok: true, ...(id ? { id } : {}) });
     }
     // Deletes chat, tasks, suggestions, memory and files. Safe to repeat if one part fails.
     if (pathname === '/api/erase') {
       if (body.confirm !== 'DELETE') throw fail(400, 'Type DELETE to confirm.');
-      const state = await bridge('/app/state', { timeout: 8000 });
-      if (state.busy) throw fail(409, 'Toad is still answering. Try again in a moment.');
+      // Asked before anything is deleted, so a refusal never leaves half of it. An older bridge only has its state.
+      const { busy } = await bridge('/app/busy', { timeout: 8000, messages: { 404: 'no such route' } }).catch((err) => {
+        if (err.statusCode !== 404) throw err;
+        return bridge('/app/state', { timeout: 8000 });
+      });
+      if (busy) throw fail(409, 'Toad is still answering. Try again in a moment.');
       const a = await agent('/erase', { method: 'POST', body: { confirm: 'DELETE' }, timeout: 90000 });
       const b = await bridge('/app/erase', { method: 'POST', body: { confirm: 'DELETE', reminders: body.reminders === true, backups: body.backups === true }, timeout: 30000, messages: { 409: 'Your tasks and files are deleted, but Toad is still answering. Try again in a moment for the rest.' } });
       push.forget();
@@ -643,7 +769,7 @@ function createToad(config, { now = Date.now, log = console, retryMs = 15000, ne
       return sendJson(res, 200, { ok: true });
     }
     if (pathname === '/api/run') {
-      const hooks = { briefing: 'run-briefing', backup: 'run-backup', status: 'homelab-status' };
+      const hooks = { briefing: 'run-briefing', backup: 'run-backup' };
       if (!Object.hasOwn(hooks, body.what)) throw fail(400, "Toad can't run that.");
       await n8n(`/webhook/${hooks[body.what]}`, { method: 'POST', body: { source: 'toad_app' }, timeout: 20000 });
       return sendJson(res, 200, { ok: true });

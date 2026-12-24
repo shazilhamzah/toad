@@ -20,7 +20,7 @@
   "nodes": [
     {
       "parameters": {
-        "content": "## WF1: Inbox Watcher & Router (`wf-01-inbox-router`)\n\n- Polls unread Outlook emails every 5 minutes (or manually).\n- Set `bridge_secret` once in **Config (Bridge URL & Secret)** (or replace the `X-Bridge-Secret` header with an n8n Header Auth credential).\n- Loops 1 email at a time, deduplicates via `discord-bridge`, extracts via **WF2**, and routes:\n  - `spam` -> mark `ignored` in bridge + mark Outlook read\n  - `needs_clarification == true` -> **WF4** (`mode: \"clarify\"`) and pause BEFORE Google Sheets\n  - `needs_clarification == false` -> **WF3** (Google Sheets + cleanup), and if `action_required || priority == \"high\"` also **WF4** (`mode: \"notify\"`)",
+        "content": "## WF1: Inbox Watcher & Router (`wf-01-inbox-router`)\n\n- Reads the 20 newest Outlook emails every 5 minutes (or manually), opened or not. Do not filter on unread: an email the user opens first would be skipped.\n- Set `bridge_secret` once in **Config (Bridge URL & Secret)** (or replace the `X-Bridge-Secret` header with an n8n Header Auth credential).\n- Loops 1 email at a time, deduplicates via `discord-bridge`, extracts via **WF2**, and routes:\n  - `spam` -> mark `ignored` in bridge + mark Outlook read\n  - `needs_clarification == true` -> **WF4** (`mode: \"clarify\"`) and pause BEFORE Google Sheets\n  - `needs_clarification == false` -> **WF3** (Google Sheets + cleanup), and if `action_required || priority == \"high\"` also **WF4** (`mode: \"notify\"`)",
         "height": 260,
         "width": 520,
         "color": 5
@@ -39,8 +39,7 @@
         "rule": {
           "interval": [
             {
-              "field": "minutes",
-              "minutesInterval": 5
+              "field": "minutes"
             }
           ]
         }
@@ -96,13 +95,8 @@
     },
     {
       "parameters": {
-        "resource": "message",
         "operation": "getAll",
-        "returnAll": false,
         "limit": 20,
-        "filters": {
-          "custom": "isRead eq false"
-        },
         "options": {}
       },
       "id": "wf1-outlook-get",
@@ -122,7 +116,6 @@
     },
     {
       "parameters": {
-        "batchSize": 1,
         "options": {}
       },
       "id": "wf1-split-batches",
@@ -136,7 +129,6 @@
     },
     {
       "parameters": {
-        "method": "GET",
         "url": "={{ $('Config (Bridge URL & Secret)').first().json.bridge_base_url }}/emails/{{ encodeURIComponent($json.id) }}",
         "sendHeaders": true,
         "headerParameters": {
@@ -164,7 +156,8 @@
           "options": {
             "caseSensitive": true,
             "leftValue": "",
-            "typeValidation": "strict"
+            "typeValidation": "strict",
+            "version": 1
           },
           "conditions": [
             {
@@ -262,7 +255,8 @@
           "options": {
             "caseSensitive": false,
             "leftValue": "",
-            "typeValidation": "loose"
+            "typeValidation": "loose",
+            "version": 1
           },
           "conditions": [
             {
@@ -317,7 +311,6 @@
     },
     {
       "parameters": {
-        "resource": "message",
         "operation": "update",
         "messageId": "={{ $('Loop 1 Email at a Time').item.json.id }}",
         "updateFields": {
@@ -345,7 +338,8 @@
           "options": {
             "caseSensitive": true,
             "leftValue": "",
-            "typeValidation": "strict"
+            "typeValidation": "strict",
+            "version": 1
           },
           "conditions": [
             {
@@ -438,7 +432,8 @@
           "options": {
             "caseSensitive": false,
             "leftValue": "",
-            "typeValidation": "loose"
+            "typeValidation": "loose",
+            "version": 1
           },
           "conditions": [
             {
@@ -476,17 +471,8 @@
     },
     {
       "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "notify-mode",
-              "name": "mode",
-              "value": "notify",
-              "type": "string"
-            }
-          ]
-        },
-        "includeOtherFields": true,
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.stringify({ ...$('IF needs_clarification == true').item.json, mode: 'notify' }) }}",
         "options": {}
       },
       "id": "wf1-set-notify-mode",

@@ -13,7 +13,55 @@ const MONEY_SENDER = /@[^\s>]*(?:bank|meezan|alfalah|mashreq|sadapay|nayapay|eas
 const MONEY_TEXT = /\b(?:debited|credited|transaction (?:alert|of|id)|account statement|e-?statement|bank statement|available balance|card ending|payment (?:received|successful|of (?:pkr|rs))|(?:pkr|rs\.?) ?\d[\d,]*|invoice|receipt)\b/i;
 
 const text = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
-const address = (s) => (String(s || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/) || [''])[0].toLowerCase();
+const ADDRESS = /^[^\s<>@"(),;]+@[^\s<>@"(),;]+$/;
+// Reads a From or To line once, left to right. Anyone can put someone else's address in their display name or in a
+// (comment), so the one in <> counts, or a bare one that stands alone. `sure` is false if any of the line was unclear.
+function readLine(s) {
+  const list = [];
+  let sure = true;
+  let before = ''; // "Khan, " while reading "Khan, Ali <ali@uni.edu>"
+  let name, found, quotes, extra; // of the person being read
+  let quoted = false;
+  let comment = 0;
+  let inside = false; // between < and >
+  let escaped = false;
+  const fresh = () => { name = ''; found = []; quotes = false; extra = false; };
+  const add = (who, a) => { list.push({ name: text(who, 60), address: a.toLowerCase() }); before = ''; };
+  const end = () => {
+    const bare = name.trim();
+    const alone = bare.replace(/^'(.*)'$/, '$1');
+    if (found.length === 1 && !extra && ADDRESS.test(found[0].trim())) add(before + name, found[0].trim());
+    else if (!found.length && !quotes && ADDRESS.test(alone)) { sure &&= !before; add('', alone); }
+    else if (!found.length) before += bare && `${bare}, `;
+    else { sure = false; before = ''; }
+    fresh();
+  };
+  fresh();
+  for (const c of String(s || '')) {
+    if (escaped) { escaped = false; if (!comment) name += c; }
+    else if (c === '\\' && !inside) escaped = quoted || comment > 0;
+    else if (quoted) { if (c === '"') quoted = false; else name += c; }
+    else if (inside) { if (c === '>') inside = false; else found[found.length - 1] += c; }
+    else if (c === '(') comment += 1;
+    else if (comment) { if (c === ')') comment -= 1; else if (c === '@' || c === '<') sure = false; }
+    else if (c === ',' || c === ';') end();
+    else if (c === '<') { inside = true; found.push(''); }
+    else {
+      if (found.length && c.trim()) extra = true;
+      if (c === '"') { quoted = true; quotes = true; } else name += c;
+    }
+  }
+  if (quoted || comment || inside) return { list, sure: false };
+  end();
+  return { list, sure: sure && !before };
+}
+const people = (s) => readLine(s).list;
+// Who wrote an email. Nobody, unless the line clearly names one person.
+function writer(s) {
+  const { list, sure } = readLine(s);
+  return sure && list.length === 1 ? list[0] : null;
+}
+const address = (s) => people(s)[0]?.address || '';
 
 function createMail({ db, n8n, now = () => Date.now() }) {
   let find;
@@ -47,8 +95,9 @@ function createMail({ db, n8n, now = () => Date.now() }) {
 
   // WF15 gives UTC times without saying so.
   const utc = (d) => (/T\d\d:\d\d$/.test(d) ? `${d}Z` : String(d || ''));
-  const uni = (rows) => (rows || []).map((m) => ({ box: 'university', id: m.id, from: m.from, to: m.to || '', subject: m.subject, date: utc(m.date), snippet: m.snippet }));
-  const outlook = (rows) => (rows || []).map((m) => ({ box: 'outlook', ...m, date: utc(m.date) }));
+  const list = (rows) => { if (!Array.isArray(rows)) throw new Error('The answer had no list'); return rows; };
+  const uni = (rows) => list(rows).map((m) => ({ box: 'university', id: m.id, from: m.from, to: m.to || '', subject: m.subject, date: utc(m.date), snippet: m.snippet }));
+  const outlook = (rows) => list(rows).map((m) => ({ box: 'outlook', ...m, date: utc(m.date) }));
   const newest = (list) => list.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
   // One inbox being down shouldn't hide the other. Both down is an error.
   async function both(a, b) {
@@ -119,4 +168,4 @@ function createMail({ db, n8n, now = () => Date.now() }) {
   return mail;
 }
 
-module.exports = { createMail, address, clean: text, DAY, HOUR };
+module.exports = { createMail, address, people, writer, clean: text, DAY, HOUR };

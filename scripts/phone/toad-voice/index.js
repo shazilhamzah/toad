@@ -11,7 +11,7 @@ const { createCall } = require('./call.js');
 
 const KEEP_MS = 90 * 1000; // how long a call waits for a lost connection
 const MAX_NOTE = 16000 * 2 * 305;
-const FREE_MS = 10 * 60 * 1000; // after the last call, exit so the speech models' memory is freed
+const FREE_MS = 3 * 60 * 1000; // after the last call, exit so the speech models' memory is freed
 
 const same = (a, b) => {
   const x = Buffer.from(String(a || ''));
@@ -134,11 +134,12 @@ function createVoice({ secret, engine, createBrainFor, saveCall, WebSocketServer
   }
 
   const server = http.createServer((req, res) => {
-    // The app was just opened, so a call may be coming. Loading now saves the caller about six seconds.
-    if (req.method === 'POST' && req.url === '/warm' && same(req.headers['x-bridge-secret'], secret)) {
+    // A call or a voice message is about to start. Speech takes about 700 MB and six seconds to load, so it isn't loaded
+    // just because the app is open. A voice message needs no assistant, which would be another 290 MB.
+    if (req.method === 'POST' && ['/warm', '/warm?for=note'].includes(req.url) && same(req.headers['x-bridge-secret'], secret)) {
       onWarm();
       if (!current) wait();
-      prepare();
+      if (req.url === '/warm') prepare();
       res.writeHead(202, { 'Content-Type': 'application/json' });
       return res.end('{"ok":true}');
     }
@@ -179,10 +180,17 @@ function createVoice({ secret, engine, createBrainFor, saveCall, WebSocketServer
         // Give the last events a moment to go out.
         setTimeout(() => line.socket?.close(4000, 'ended'), 400);
         log.log(`[toad-voice] call ended after ${record.seconds}s (${record.reason})`);
-        if (record.turns.some((t) => t.role === 'user')) {
-          const body = { started_at: new Date(record.startedAt).toISOString(), seconds: record.seconds, turns: record.turns };
-          saveCall(body).catch(() => new Promise((r) => setTimeout(r, 5000)).then(() => saveCall(body))).catch((err) => log.warn(`[toad-voice] the call could not be saved: ${err.message}`));
-        }
+        const started = new Date(record.startedAt).toISOString();
+        const save = (body) => saveCall(body).catch(() => new Promise((r) => setTimeout(r, 5000)).then(() => saveCall(body))).catch((err) => log.warn(`[toad-voice] the call could not be saved: ${err.message}`));
+        const spoke = record.turns.some((t) => t.role === 'user');
+        const saved = spoke ? save({ started_at: started, seconds: record.seconds, turns: record.turns, more: Boolean(record.after) }) : Promise.resolve();
+        // They hung up before the last answer was finished. It follows as soon as it's there.
+        record.after?.then(async (turns) => {
+          await saved;
+          if (turns.length) await save({ started_at: started, seconds: record.seconds, turns, after: true });
+          else if (spoke) await save({ turns: [], after: true });
+          if (!current) wait();
+        });
       },
     });
     const entry = { call, line, lost: null };
